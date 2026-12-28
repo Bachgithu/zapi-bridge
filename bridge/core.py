@@ -2,7 +2,7 @@ import os
 import time
 
 from .adapters import DryRunAdapter
-from .security import Blocked, deny, require_live, validate_config, validate_outbox, check_service
+from .security import Blocked, deny, require_live, validate_config, validate_outbox, check_service, adapter_kind
 from .transport import TransportError
 from .policy import PolicyBlocked, audit_actors, check_policy
 
@@ -83,6 +83,12 @@ class Bridge:
                     deny("blocked_replay", "request_id ya utilizado en este servicio.")
 
                 action = ob["action_applied"]
+                kind = adapter_kind(self.cfg, service)
+                original_objective = ob["objective"]
+                if kind:
+                    ob = dict(ob)
+                    ob["proposed_by"] = actors.get("proposed_by")
+                    ob["confirmed_by"] = actors.get("confirmed_by")
                 active = bool(resource is not None and resource["active"])
                 external_id = None if resource is None else resource["external_id"]
                 if recovered:
@@ -101,6 +107,14 @@ class Bridge:
                             ob["previous_record"] = json.dumps(
                                 {"title": title, "detail": detail, "meta": "anterior"},
                                 ensure_ascii=False, separators=(",", ":"))
+                    if kind == "binance_spot":
+                        # Una orden bloqueada no debe convertir otra intención en una orden nueva.
+                        ob["objective"] = original_objective
+                        if original_objective == "crear" and active:
+                            deny("blocked_integrity", "Ya existe una orden externa activa.")
+                        if original_objective == "crear" and not active:
+                            action = "crear"
+                            ob["action_applied"] = action
                     if action == "eliminar" and not active:
                         # Ni el estado local ni el nuevo estado aprobado contienen un recurso.
                         self.ledger.begin(ob, self.clock())
@@ -119,6 +133,13 @@ class Bridge:
 
                 if self.live:
                     require_live(self.env, self.live, self.stop_file)
+
+                if kind:
+                    preflight = getattr(adapter, "preflight_order", None)
+                    if preflight is not None:
+                        preflight(action, external_id, record, ob, state)
+                    else:
+                        deny("blocked_allowlist", "Adaptador no válido para el servicio.")
 
                 self.ledger.begin(ob, self.clock())
                 try:
@@ -144,9 +165,11 @@ class Bridge:
                     deny("blocked_uncertain", f"Falló la escritura externa; resultado incierto. {str(e)}")
 
                 self.ledger.finish(ob, external_id, active)
+                message = getattr(adapter, "message", None) if kind else None
                 return self.ledger.audit("applied", service=service, revision=revision,
                                          request_id=request_id, action=action,
-                                         external_id=None if external_id is None else str(external_id), **actors)
+                                         external_id=None if external_id is None else str(external_id),
+                                         reason=message, **actors)
             except PolicyBlocked as e:
                 return self.ledger.audit(e.decision, service=service, revision=revision,
                                          request_id=request_id, reason=e.reason,

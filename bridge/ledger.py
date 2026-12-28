@@ -30,6 +30,18 @@ def packaged_binding(cfg):
         destinations["servicio_telegram"] = telegram_target(cfg)
     if "servicio_webhook" in services:
         destinations["servicio_webhook"] = cfg.get("webhook_url")
+    for service in services:
+        options = cfg.get("service_adapters", {}).get(service)
+        if not options:
+            continue
+        if options.get("adapter") == "rest_api":
+            base = options.get("endpoint_url")
+            destinations[service] = {
+                "adapter": "rest_api",
+                **{a: options.get(a + "_url") or base for a in ("create", "update", "delete")},
+            }
+        elif options.get("adapter") == "binance_spot":
+            destinations[service] = {"adapter": "binance_spot"}
     return {"packaged": 1, "identity": identity, "destinations": destinations}
 
 class Ledger:

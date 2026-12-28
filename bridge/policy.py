@@ -1,6 +1,6 @@
 import re
 
-from .security import SERVICES, Blocked, deny
+from .security import SERVICES, NEW_SERVICES, Blocked, deny
 
 AGENT_RE = re.compile(r"ag_[a-f0-9]{16}")
 POLICY_KEYS = {"allowed_agents", "require_dual_approval", "approver_agents"}
@@ -13,11 +13,11 @@ class PolicyBlocked(Blocked):
 def valid_agent(value):
     return isinstance(value, str) and AGENT_RE.fullmatch(value) is not None
 
-def validate_policies(policies):
+def validate_policies(policies, custom=()):
     if not isinstance(policies, dict):
         deny("blocked_allowlist", "service_policies debe ser un objeto por servicio.")
     for service, policy in policies.items():
-        if service not in SERVICES or not isinstance(policy, dict):
+        if (service not in SERVICES and service not in NEW_SERVICES and service not in custom) or not isinstance(policy, dict):
             deny("blocked_allowlist", "Política de servicio no válida.")
         unknown = set(policy) - POLICY_KEYS
         if unknown:
@@ -32,8 +32,8 @@ def validate_policies(policies):
             deny("blocked_allowlist", f"{service}.require_dual_approval debe ser verdadero o falso.")
     return policies
 
-def normalize_policies(policies):
-    validate_policies(policies)
+def normalize_policies(policies, custom=()):
+    validate_policies(policies, custom)
     return {
         service: {
             "allowed_agents": list(dict.fromkeys(policy.get("allowed_agents", []))),
@@ -71,7 +71,7 @@ def audit_actors(state):
 
 def check_policy(cfg, service, state):
     policies = cfg.get("service_policies", {})
-    validate_policies(policies)
+    validate_policies(policies, tuple(cfg.get('service_adapters', {})))
     policy = policies.get(service, {})
     data = approval_data(state)
     proposed, confirmed = data.get("proposed_by"), data.get("confirmed_by")

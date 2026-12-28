@@ -5,6 +5,22 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 SERVICES = ("servicio_calendario", "servicio_github", "servicio_telegram", "servicio_webhook")
+NEW_SERVICES = ("servicio_rest", "servicio_binance")
+
+def adapter_kind(cfg, service):
+    adapters = cfg.get("service_adapters", {}) if isinstance(cfg, dict) else {}
+    if isinstance(adapters, dict) and isinstance(adapters.get(service), dict):
+        return adapters[service].get("adapter")
+    return None
+
+def custom_service_name(service):
+    return (isinstance(service, str) and re.fullmatch(r"servicio_[a-z0-9_]{1,31}", service) is not None
+            and service not in SERVICES)
+
+def configured_services(cfg):
+    adapters = cfg.get("service_adapters", {})
+    extra = tuple(adapters.keys()) if isinstance(adapters, dict) else ()
+    return tuple(SERVICES) + tuple(s for s in dict.fromkeys(NEW_SERVICES + extra) if s not in SERVICES)
 
 DEFAULT_TELEGRAM_TOKEN_ENV = "ZAPI_TELEGRAM_BOT_TOKEN"
 FORBIDDEN_TELEGRAM_TOKEN_ENV = "TELEGRAM_BOT_TOKEN"
@@ -119,9 +135,37 @@ def validate_config(cfg):
         if not isinstance(org, str) or not re.fullmatch(r"org_[a-f0-9]{14}", org):
             deny("blocked_allowlist", "organization_id no válido.")
     services = cfg["services"]
+    adapters = cfg.get("service_adapters", {})
+    if not isinstance(adapters, dict) or len(adapters) > 28:
+        deny("blocked_allowlist", "service_adapters debe ser un objeto por servicio.")
+    for service, options in adapters.items():
+        if not custom_service_name(service) or not isinstance(options, dict):
+            deny("blocked_allowlist", "Servicio personalizado no válido en service_adapters.")
+        kind = options.get("adapter")
+        if kind not in ("rest_api", "binance_spot"):
+            deny("blocked_allowlist", f"Adaptador no válido para {service}.")
+        if service == "servicio_rest" and kind != "rest_api":
+            deny("blocked_allowlist", "servicio_rest debe usar rest_api.")
+        if service == "servicio_binance" and kind != "binance_spot":
+            deny("blocked_allowlist", "servicio_binance debe usar binance_spot.")
+
+    allowed_services = configured_services(cfg)
     if not isinstance(services, list) or not services or any(not isinstance(s, str) for s in services) \
-            or len(set(services)) != len(services) or any(s not in SERVICES for s in services):
+            or len(set(services)) != len(services) or any(s not in allowed_services for s in services):
         deny("blocked_allowlist", "Lista de servicios no permitida.")
+
+    for service in services:
+        if service in SERVICES:
+            continue
+        if service not in adapters:
+            deny("blocked_allowlist", f"Falta configuración: service_adapters.{service}.")
+        options = adapters[service]
+        if options["adapter"] == "rest_api":
+            from .rest import validate_rest
+            validate_rest(options)
+        else:
+            from .binance import validate_binance
+            validate_binance(options)
 
     if "servicio_telegram" in services or any(
             isinstance(k, str) and "telegram" in k.lower() for k in cfg):
@@ -149,7 +193,7 @@ def validate_config(cfg):
 
     if "service_policies" in cfg:
         from .policy import validate_policies
-        validate_policies(cfg["service_policies"])
+        validate_policies(cfg["service_policies"], tuple(cfg.get("service_adapters", {})))
 
     if "servicio_webhook" in services:
         from .webhook import validate_webhook_config
@@ -181,7 +225,7 @@ def validate_config(cfg):
     return cfg
 
 def check_service(cfg, service):
-    if service not in SERVICES or service not in cfg["services"]:
+    if service not in configured_services(cfg) or service not in cfg["services"]:
         deny("blocked_allowlist", "Servicio no autorizado.")
 
 def check_identity(cfg, identity):
@@ -295,7 +339,16 @@ def _no_duplicates(pairs):
         out[k] = v
     return out
 
-def sanitize_record(service, raw):
+def sanitize_record(service, raw, cfg=None):
+    kind = adapter_kind(cfg, service) if cfg is not None else None
+    if kind is None and service in NEW_SERVICES:
+        kind = "rest_api" if service == "servicio_rest" else "binance_spot"
+    if kind == "rest_api":
+        from .rest import sanitize_generic
+        return sanitize_generic(service, raw)
+    if kind == "binance_spot":
+        from .binance import sanitize_order
+        return sanitize_order(raw)
     if not isinstance(raw, str) or len(raw) > 200:
         deny("blocked_sanitizer", "Registro ausente o demasiado largo.")
     try:
@@ -385,7 +438,7 @@ def validate_outbox(cfg, service, state):
     if obj == "eliminar" and not before_present:
         deny("blocked_integrity", "Eliminación sin registro previo.")
 
-    current = sanitize_record(service, ob["record"]) if present else None
+    current = sanitize_record(service, ob["record"], cfg) if present else None
     if before_present:
-        sanitize_record(service, ob["previous_record"])
+        sanitize_record(service, ob["previous_record"], cfg)
     return {"outbox": ob, "record": current}

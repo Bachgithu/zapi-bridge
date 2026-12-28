@@ -29,6 +29,7 @@ es: {
  servicesTitle:"Servicios y credenciales locales",
  servicesDesc:"Elige dónde puede actuar cada servicio. Los agentes nunca reciben estas credenciales.",
  privacy:"Guardado solo en este equipo",
+ localHttpNote:"Este panel corre solo en tu computador (127.0.0.1, sin salir a internet). Si tu navegador o antivirus muestra un aviso genérico por usar http://, puedes ignorarlo o pegar las llaves directamente en el archivo .env de esta carpeta con el Bloc de notas.",
  telegramDesc:"Publica y edita mensajes en un canal.",
  githubDesc:"Crea, actualiza y cierra incidencias.",
  calendarDesc:"Gestiona eventos de un calendario secundario.",
@@ -110,6 +111,7 @@ en: {
  servicesTitle:"Services and local credentials",
  servicesDesc:"Choose where each service can act. Agents never receive these credentials.",
  privacy:"Stored only on this computer",
+ localHttpNote:'This panel runs strictly on your computer (127.0.0.1, no internet traffic). If your browser or security tool shows a generic http:// warning, you can ignore it or paste your keys directly into the local .env file in this folder.',
  telegramDesc:"Publish and edit messages in a channel.",
  githubDesc:"Create, update, and close issues.",
  calendarDesc:"Manage events in a secondary calendar.",
@@ -168,6 +170,7 @@ const $ = id => document.getElementById(id);
 const csrf = document.querySelector('meta[name="csrf-token"]').content;
 let lang = "es";
 try { if (localStorage.getItem("zapi-lang") === "en") lang = "en"; } catch (_) {}
+let binanceAccountResult = null;
 let state = null, dirty = false, tab = "services", noticeTimer = null;
 const t = k => (T[lang][k] ?? T.es[k] ?? k);
 
@@ -175,12 +178,15 @@ const SERVICES = [
  {id:"servicio_telegram", key:"telegram", name:"Telegram", field:"telegram_channel", icon:"telegram"},
  {id:"servicio_github", key:"github", name:"GitHub Issues", field:"github_repo", icon:"github"},
  {id:"servicio_calendario", key:"calendar", name:"Google Calendar", field:"calendar_id", icon:"calendar"},
- {id:"servicio_webhook", key:"webhook", name:"Webhook", field:"webhook_url", icon:"webhook"}
+ {id:"servicio_webhook", key:"webhook", name:"Webhook", field:"webhook_url", icon:"webhook"},
+ {id:"servicio_rest", key:"rest", name:"REST", field:"rest_endpoint_url", icon:"webhook", adapter:"rest_api"},
+ {id:"servicio_binance", key:"binance", name:"Binance Spot", field:"binance_main", icon:"binance", adapter:"binance_spot"}
 ];
 const ICONS = {
  telegram:'<path d="M21 3 3 10.5l7 2.5 2.5 7L21 3Z"/><path d="m10 13 11-10"/>',
  github:'<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10M18 9c0 6-12 3-12 8"/>',
  calendar:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+ binance:'<path d="m12 3 4 4-4 4-4-4 4-4Z"/><path d="m5 10 4 4-4 4-4-4 4-4Z"/><path d="m19 10 4 4-4 4-4-4 4-4Z"/><path d="m12 17 4 4-4 0"/>',
  webhook:'<path d="M10 14a4 4 0 0 0 6 .5l3-3a4 4 0 0 0-5.7-5.7L12 7"/><path d="M14 10a4 4 0 0 0-6-.5l-3 3a4 4 0 0 0 5.7 5.7L12 17"/>'
 };
 
@@ -223,14 +229,16 @@ async function perform(fn) {
  await refresh(false);
 }
 
-function secretControl(key, optional=false) {
+function secretControl(key, optional=false, customTitle=null, envField=null) {
  const configured = !!(state && state.secrets[key] && state.secrets[key].configured);
  const input = el("input", {type:"password", id:"secret-"+key, autocomplete:"new-password",
    spellcheck:"false", placeholder:configured ? t("replacePlaceholder") : key === "hifas" ? "hbr_..." : t("secretPlaceholder")});
  const save = el("button", {type:"button", class:"secondary", text:t("save"), onclick:() => perform(async () => {
    const value = input.value;
    input.value = "";
-   await api("/api/secret", {name:key, value});
+   const body = {name:key, value};
+   if (envField && $(envField)) body.env_var = $(envField).value.trim() || "REST_API_SECRET";
+   await api("/api/secret", body);
    notice(t("secretSaved"));
  })});
  const children = [input, save];
@@ -240,7 +248,7 @@ function secretControl(key, optional=false) {
      notice(t("secretRemoved"));
    });
  }}));
- const title = key === "hifas" ? t("hifasKey") : optional ? t("optionalSecret") : t("secret");
+ const title = customTitle || (key === "hifas" ? t("hifasKey") : optional ? t("optionalSecret") : t("secret"));
  return el("div", {class:"secret"}, [
    el("div", {class:"secret-head"}, [
      el("label", {for:"secret-"+key, text:title}),
@@ -248,6 +256,214 @@ function secretControl(key, optional=false) {
    ]),
    el("div", {class:"secret-row"}, children)
  ]);
+}
+
+const L = (es, en) => lang === "es" ? es : en;
+const ADAPTER_FIELDS = {
+ rest:[
+  {k:"create_url",type:"text",es:"URL de creación (opcional)",en:"Create URL (optional)",ph:"https://api.example.com/items"},
+  {k:"update_url",type:"text",es:"URL de actualización (opcional)",en:"Update URL (optional)",ph:"https://api.example.com/items/{{external_id}}"},
+  {k:"delete_url",type:"text",es:"URL de eliminación (opcional)",en:"Delete URL (optional)",ph:"https://api.example.com/items/{{external_id}}"},
+  {k:"create_method",type:"select",es:"Método para crear",en:"Create method",def:"POST"},
+  {k:"update_method",type:"select",es:"Método para actualizar",en:"Update method",def:"PUT"},
+  {k:"delete_method",type:"select",es:"Método para eliminar",en:"Delete method",def:"DELETE"},
+  {k:"auth_type",type:"select",es:"Autenticación",en:"Authentication",def:"bearer"},
+  {k:"auth_header_name",type:"text",es:"Encabezado de la clave API",en:"API key header",def:"X-API-Key",ph:"X-API-Key"},
+  {k:"secret_env_var",type:"text",es:"Variable local de la credencial",en:"Local credential variable",def:"REST_API_SECRET",ph:"REST_API_SECRET"},
+  {k:"static_headers",type:"json",es:"Encabezados estáticos no secretos (JSON)",en:"Static non-secret headers (JSON)",ph:'{"Notion-Version":"2022-06-28"}',full:true},
+  {k:"payload_template",type:"template",es:"Plantilla JSON del contenido (opcional)",en:"JSON payload template (optional)",ph:'{"data":{{record}},"revision":{{revision}}}',full:true},
+  {k:"send_raw_record_json",type:"check",es:"Enviar el registro JSON directamente",en:"Send the JSON record directly"},
+  {k:"id_json_path",type:"text",es:"Ruta del identificador en la respuesta",en:"Identifier path in response",ph:"data.id"},
+  {k:"allow_local",type:"check",es:"Permitir servidor local de pruebas (loopback)",en:"Allow local test server (loopback)"}
+ ],
+ binance:[
+  {k:"allowed_symbols",type:"list",es:"Pares permitidos (USDT)",en:"Allowed pairs (USDT)",ph:"BTCUSDT, ETHUSDT",full:true},
+  {k:"allowed_sides",type:"list",es:"Lados permitidos",en:"Allowed sides",def:["BUY","SELL"],ph:"BUY, SELL"},
+  {k:"allowed_order_types",type:"list",es:"Tipos de orden permitidos",en:"Allowed order types",def:["MARKET","LIMIT"],ph:"MARKET, LIMIT"},
+  {k:"max_notional_usdt",type:"number",es:"Máximo por orden (USDT)",en:"Maximum per order (USDT)",def:15},
+  {k:"test_mode",type:"check",es:"Modo de prueba: solo validar órdenes",en:"Test mode: only validate orders",def:true}
+ ]
+};
+function isNewService(s) { return s.adapter === "rest_api" || s.adapter === "binance_spot"; }
+function adapterFields(s) { return ADAPTER_FIELDS[s.adapter === "rest_api" ? "rest" : "binance"]; }
+function fieldId(s,k) { return "adapter-"+s.key+"-"+k; }
+
+function collectAdapters(c) {
+ const adapters = JSON.parse(JSON.stringify(c.service_adapters || {}));
+ for (const s of SERVICES) {
+   if (!isNewService(s)) continue;
+   const enabled = c.services.includes(s.id);
+   if (!enabled && !adapters[s.id]) {
+     // Conservar lo que el usuario haya escrito aunque el servicio esté desactivado.
+     const touched = adapterFields(s).some(f => {
+       const n = $(fieldId(s,f.k));
+       return n && n.dataset && n.dataset.touched === "1";
+     });
+     const main = $(s.field);
+     if (!touched && !(main && main.value.trim())) continue;
+   }
+   const out = {adapter:s.adapter};
+   if (s.adapter === "rest_api") {
+     const main = $(s.field).value.trim();
+     if (main) out.endpoint_url = main;
+   }
+   for (const f of adapterFields(s)) {
+     const n = $(fieldId(s,f.k));
+     if (!n) continue;
+     if (f.type === "check") { out[f.k] = n.checked; continue; }
+     const v = n.value.trim();
+     if (f.type === "list") {
+       out[f.k] = v.split(",").map(x => x.trim().toUpperCase()).filter(Boolean);
+     } else if (f.type === "number") {
+       out[f.k] = v === "" ? null : Number(v);
+     } else if (f.type === "json") {
+       if (v) {
+         try { out[f.k] = JSON.parse(v); }
+         catch (_) {
+           if (enabled) throw new Error(L("Encabezados estáticos: JSON no válido.","Static headers: invalid JSON."));
+         }
+       }
+     } else if (v) out[f.k] = v;
+   }
+   adapters[s.id] = out;
+ }
+ if (Object.keys(adapters).length) c.service_adapters = adapters;
+}
+
+function showBinanceAccount(box, out) {
+ box.replaceChildren();
+ if (!out || out.ok !== true) {
+   box.className = "binance-account full bad";
+   box.append(el("p", {class:"account-line", text:L("No se pudo conectar con Binance. ","Could not connect to Binance. ") + ((out && out.error) || "")}));
+   return;
+ }
+ box.className = "binance-account full good";
+ const yes = v => v ? L("sí","yes") : L("no","no");
+ box.append(el("p", {class:"account-line", text:L("Conexión autenticada correctamente","Authenticated connection successful")
+   + " · " + L("Tipo de cuenta: ","Account type: ") + (out.account_type || "—")
+   + " · canTrade: " + yes(out.can_trade)}));
+ const keyWithdraw = out.api_key_can_withdraw;
+ if (keyWithdraw === true || keyWithdraw === false) {
+   box.append(el("p", {class:"account-line", text:L("Permiso de retiro de la API key: ","API key withdrawal permission: ")
+     + (keyWithdraw ? L("Activo (recomendado desactivar)","Enabled (disabling it is recommended)") : L("Desactivado","Disabled"))}));
+ }
+ const list = Array.isArray(out.nonzero_balances) ? out.nonzero_balances : [];
+ if (!list.length) {
+   box.append(el("p", {class:"account-line", text:L("Conexión autenticada correctamente — saldo actual: 0","Authenticated connection successful — current balance: 0")}));
+ } else {
+   const ul = el("ul", {class:"account-balances"});
+   for (const b of list) ul.append(el("li", {class:"mono", text:`${b.asset}: ${L("libre","free")} ${b.free} · ${L("bloqueado","locked")} ${b.locked}`}));
+   box.append(ul);
+   if (out.nonzero_total > list.length) box.append(el("p", {class:"hint", text:L(`Mostrando ${list.length} de ${out.nonzero_total} activos con saldo.`, `Showing ${list.length} of ${out.nonzero_total} assets with balance.`)}));
+ }
+ box.append(el("p", {class:"hint", text:L("Activos revisados: ","Assets checked: ") + (out.total_assets_checked ?? "—") + (out.base_url ? " · " + out.base_url : "")}));
+ if (keyWithdraw === true) box.append(el("p", {class:"account-warning", text:L(out.warning || "La clave API tiene permiso de retiro; se recomienda desactivarlo.", out.warning_en || "The API key has withdrawal permission; disabling it is recommended.")}));
+}
+
+function binanceBadge(test, base) {
+ let text, cls;
+ if (test) { text = L("MODO PRUEBA (/order/test)","TEST MODE (/order/test)"); cls = "safe"; }
+ else if (base && (base.startsWith("https://testnet.binance.vision") || base.startsWith("https://demo-api.binance.com"))) {
+   text = L("TESTNET — órdenes con saldo ficticio","TESTNET — orders with test funds"); cls = "warn";
+ } else { text = L("LIVE — dinero real","LIVE — real money"); cls = "danger"; }
+ return el("span", {class:"safety-badge "+cls, text});
+}
+
+function renderAdapter(s, c, card) {
+ const options = (c.service_adapters || {})[s.id] || {};
+ const box = el("div", {class:"adapter-fields"});
+ const badges = el("div", {class:"row wrap"});
+ const base = (state.binance_connection || {}).base_url || "https://testnet.binance.vision";
+ if (s.adapter === "binance_spot") {
+   badges.append(binanceBadge(options.test_mode !== false, base),
+     el("span", {class:"safety-badge safe", text:L("Solo Spot · sin retiros ni transferencias","Spot only · no withdrawals or transfers")}));
+ } else {
+   badges.append(el("span", {class:"safety-badge safe", text:L("Destino fijado localmente","Locally pinned destination")}),
+     el("span", {class:"safety-badge safe", text:L("Sin redirecciones","No redirects")}));
+ }
+ card.append(badges);
+ for (const f of adapterFields(s)) {
+   const id = fieldId(s,f.k);
+   const value = options[f.k] !== undefined ? options[f.k] : f.def;
+   let n;
+   if (f.type === "select") {
+     n = el("select", {id});
+     const choices = f.k === "auth_type"
+       ? [["bearer","Bearer"],["api_key_header",L("Clave API en encabezado","API key header")],
+          ["basic","Basic"],["none",L("Sin autenticación","No authentication")]]
+       : ["POST","PUT","PATCH","DELETE"].map(x => [x,x]);
+     for (const [v,txt] of choices) n.append(el("option", {value:v,text:txt}));
+     n.value = value;
+   } else if (f.type === "check") {
+     n = el("input", {id,type:"checkbox"});
+     n.checked = value === true;
+   } else if (f.type === "json" || f.type === "template") {
+     n = el("textarea", {id,class:"mono",rows:"2",spellcheck:"false",placeholder:f.ph || ""});
+     n.value = value == null ? "" : typeof value === "string" ? value : JSON.stringify(value);
+   } else {
+     n = el("input", {id,type:f.type === "number" ? "number" : "text",class:"mono",
+       autocomplete:"off",spellcheck:"false",placeholder:f.ph || "",
+       min:f.type === "number" ? "0" : null,step:f.type === "number" ? "any" : null});
+     n.value = value == null ? "" : Array.isArray(value) ? value.join(", ") : String(value);
+   }
+   n.addEventListener("input", () => { n.dataset.touched = "1"; });
+   n.addEventListener("change", () => { n.dataset.touched = "1"; });
+   const title = L(f.es,f.en);
+   box.append(f.type === "check" ? el("label", {class:"check full"},[n,el("span",{text:title})])
+                                : label(title,n,f.full ? "full" : ""));
+ }
+ if (s.adapter === "rest_api") {
+   box.append(el("p", {class:"hint full",text:L(
+     "Marcadores: {{record}}, {{objective}}, {{revision}}, {{service}}, {{request_id}}, {{proposed_by}}, {{confirmed_by}}. Para Basic, guarda usuario:contraseña.",
+     "Placeholders: {{record}}, {{objective}}, {{revision}}, {{service}}, {{request_id}}, {{proposed_by}}, {{confirmed_by}}. For Basic, save user:password.")}));
+ } else {
+   box.append(el("p", {class:"hint full",text:L(
+     "Se recomienda activar la doble aprobación. MARKET usa quoteOrderQty; LIMIT usa quantity y price.",
+     "Dual approval is recommended. MARKET uses quoteOrderQty; LIMIT uses quantity and price.")}));
+   const test = box.querySelector("#"+fieldId(s,"test_mode"));
+   test.addEventListener("change", () => badges.replaceChild(binanceBadge(test.checked,base),badges.firstChild));
+   const url = el("input", {id:"binance-base-"+s.key,class:"mono",autocomplete:"off",spellcheck:"false",
+     placeholder:"https://testnet.binance.vision","data-local":"1"});
+   url.value = base;
+   const save = el("button", {type:"button",class:"secondary",text:L("Guardar servidor","Save server"),onclick:() => {
+     if (dirty) return notice(t("unsaved"),true);
+     perform(async () => {
+       await api("/api/binance-url",{base_url:url.value.trim()});
+       await refresh(true);
+       notice(L("Servidor de Binance guardado.","Binance server saved."));
+     });
+   }});
+   box.append(label(L("Servidor de Binance (guardado en .env)","Binance server (saved in .env)"),
+     el("div",{class:"secret-row"},[url,save]),"full"));
+   const result = el("div", {id:"binance-account-"+s.key, class:"binance-account full", role:"status"});
+   const testBtn = el("button", {type:"button", class:"secondary", id:"binance-test-"+s.key,
+     text:L("Probar conexión / leer cuenta Binance","Test Binance connection / read account"), onclick:() => {
+     if (dirty) return notice(t("unsaved"),true);
+     testBtn.disabled = true;
+     result.textContent = L("Consultando Binance (solo lectura)…","Checking Binance (read-only)…");
+     result.className = "binance-account full";
+     api("/api/binance/test-account", {}).then(out => {
+       binanceAccountResult = out;
+       showBinanceAccount(result, out);
+     }).catch(e => {
+       binanceAccountResult = {ok:false, error:e.message};
+       showBinanceAccount(result, binanceAccountResult);
+     }).finally(() => { testBtn.disabled = false; });
+   }});
+   box.append(el("div", {class:"row wrap full"}, [testBtn]), result);
+   if (binanceAccountResult) showBinanceAccount(result, binanceAccountResult);
+ }
+ card.append(box);
+}
+
+function syncCustomServices(c) {
+ for (let i=SERVICES.length-1;i>=0;i--) if (SERVICES[i].custom) SERVICES.splice(i,1);
+ for (const [id,o] of Object.entries(c.service_adapters || {})) {
+   if (SERVICES.some(s => s.id === id)) continue;
+   const rest = o.adapter === "rest_api";
+   SERVICES.push({id,key:"custom-"+id,name:id,field:"main-"+id,icon:rest ? "webhook" : "binance",
+     adapter:o.adapter,custom:true});
+ }
 }
 
 function collect() {
@@ -268,7 +484,8 @@ function collect() {
    };
  }
  c.services = SERVICES.filter(s => $("enable-"+s.key).checked).map(s => s.id);
- for (const s of SERVICES) c[s.field] = $(s.field).value.trim();
+ for (const s of SERVICES) if (!s.adapter) c[s.field] = $(s.field).value.trim();
+ if (typeof collectAdapters === "function" && SERVICES.some(s => s.adapter)) collectAdapters(c);
  c.dedicated_test_repo = $("dedicated_test_repo").checked;
  if (c.telegram_channel !== state.config.telegram_channel) {
    delete c.telegram_chat_id; delete c.telegram_bot_id;
@@ -280,6 +497,7 @@ function collect() {
  if (c.webhook_url !== state.config.webhook_url || !c.webhook_allowed_urls)
    c.webhook_allowed_urls = c.webhook_url ? [c.webhook_url] : [];
  for (const s of SERVICES) {
+   if (s.adapter) continue;
    if (!c[s.field] && !c.services.includes(s.id)) {
      delete c[s.field];
      if (s.key === "github") delete c.dedicated_test_repo;
@@ -302,6 +520,7 @@ function renderForms() {
  $("hifas-secret").replaceChildren(secretControl("hifas"));
  const grid = $("service-grid");
  grid.replaceChildren();
+ syncCustomServices(c);
  for (const s of SERVICES) {
    const enabled = c.services.includes(s.id);
    const toggle = el("input", {type:"checkbox", id:"enable-"+s.key, "aria-label":s.name});
@@ -313,17 +532,31 @@ function renderForms() {
    const input = el("input", {id:s.field, autocomplete:"off", spellcheck:"false", class:"mono",
      placeholder:servicePlaceholders[s.key]});
    input.value = c[s.field] || "";
+   let title = s.key === "webhook" ? (lang === "es" ? "Webhook genérico" : "Generic webhook") : s.name;
+   let desc = isNewService(s) ? "" : t(s.key+"Desc");
+   if (isNewService(s)) {
+     const rest = s.adapter === "rest_api";
+     title = rest ? L("REST genérico","Generic REST") + " (rest_api)" : "Binance Spot (binance_spot)";
+     if (s.custom) title += " · " + s.id;
+     desc = rest ? L("Conecta cualquier API REST con la configuración local.","Connect any REST API using local configuration.")
+                 : L("Órdenes Spot firmadas localmente con límites de riesgo.","Locally signed Spot orders with risk limits.");
+     if (rest) {
+       input.value = ((c.service_adapters || {})[s.id] || {}).endpoint_url || "";
+       input.setAttribute("placeholder","https://api.example.com/items");
+     }
+   }
    const card = el("article", {class:"panel service-card" + (enabled ? "" : " off")}, [
      el("div", {class:"service-head"}, [
        icon,
        el("div", {class:"grow"}, [
-         el("h3", {text:s.key === "webhook" ? (lang === "es" ? "Webhook genérico" : "Generic webhook") : s.name}),
-         el("p", {class:"hint", text:t(s.key+"Desc")})
+         el("h3", {text:title}),
+         el("p", {class:"hint", text:desc})
        ]),
        el("label", {class:"switch"}, [toggle, el("span")])
      ]),
-     label(t(s.key+"Target"), input)
    ]);
+   if (!isNewService(s)) card.append(label(t(s.key+"Target"), input));
+   else if (s.adapter === "rest_api") card.append(label(L("URL principal de la API","Main API URL"),input));
    toggle.addEventListener("change", () => card.classList.toggle("off", !toggle.checked));
    const extra = el("div", {class:"extra"});
    if (s.key === "telegram") {
@@ -348,6 +581,8 @@ function renderForms() {
      const check = el("input", {type:"checkbox", id:"webhook_require_secret"});
      check.checked = !!c.webhook_require_secret;
      extra.append(select, el("label", {class:"check"}, [check, el("span", {text:t("requireSecret")})]));
+   } else if (isNewService(s)) {
+     renderAdapter(s,c,card);
    } else {
      extra.append(el("span", {class:"hint", text:t("calendarHint")}));
    }
@@ -368,7 +603,19 @@ function renderForms() {
      label(t("policyApprovers"), approvers),
      el("p", {class:"hint", text:t("policyApproversHint")})
    ]);
-   card.append(extra, policies, secretControl(s.key, s.key === "webhook"));
+   if (isNewService(s)) {
+     card.append(policies);
+     if (s.adapter === "rest_api") {
+       const name = s.custom ? "rest:"+s.id : "rest";
+       card.append(secretControl(name,false,L("Credencial local REST","Local REST credential"),fieldId(s,"secret_env_var")));
+     } else {
+       card.append(secretControl("binance_key",false,"Binance API Key"),
+                   secretControl("binance_secret",false,"Binance API Secret"),
+                   secretControl("binance_proxy",true,L("Proxy de Binance (opcional)","Binance proxy (optional)")));
+     }
+   } else {
+     card.append(extra, policies, secretControl(s.key, s.key === "webhook"));
+   }
    grid.append(card);
  }
  const interval = String(c.watch_interval || 30);
@@ -421,7 +668,8 @@ function renderAudit() {
    const reason = reasonText(e);
    if (reason) status.title = reason;
    const statusCell = el("td", {}, [status]);
-   if (e.reason_code) statusCell.append(el("div", {class:"event-detail", text:reason}));
+   if (e.reason_code || (reason && e.service && !["servicio_telegram","servicio_github","servicio_calendario","servicio_webhook"].includes(e.service)))
+     statusCell.append(el("div", {class:"event-detail", text:reason}));
    const actors = actorsText(e);
    if (actors) statusCell.append(el("div", {class:"event-detail mono", text:t("actors")+": "+actors}));
    const external = el("td", {class:"mono external", text:e.external_id || "—"});
@@ -465,7 +713,7 @@ async function refresh(force=false) {
    const next = await api("/api/status");
    const first = state === null;
    state = next;
-   const sig = JSON.stringify(state.secrets);
+   const sig = JSON.stringify([state.secrets, state.binance_connection || null]);
    if (first || force || (!dirty && sig !== credentialSignature)) {
      // Conservar otras credenciales que el usuario esté escribiendo.
      const pending = {};
@@ -499,6 +747,15 @@ function showResult(r) {
    list.append(el("span", {class:"event "+decisionClass(e), text}));
  }
  box.replaceChildren(el("strong", {text:r.mode === "sample" ? t("sampleTitle") : t("resultTitle")}), list);
+ for (const op of r.operations || []) {
+   if (!op.adapter) continue;
+   const details = {url:op.url, method:op.method, auth_type:op.auth_type, payload:op.payload};
+   for (const k of ["headers","test_mode","notional_usdt","message"]) if (op[k] !== undefined) details[k] = op[k];
+   box.append(el("div", {class:"preview"}, [
+     el("strong", {text:serviceName(op.service)+" · "+L("Solicitud simulada","Simulated request")}),
+     el("pre", {class:"mono", text:JSON.stringify(details,null,2)})
+   ]));
+ }
  box.classList.remove("hidden");
 }
 
@@ -520,10 +777,10 @@ document.querySelectorAll("[data-lang]").forEach(b => b.addEventListener("click"
 }));
 for (const id of ["tab-hifas","tab-services"]) {
  $(id).addEventListener("input", e => {
-   if (e.target.type !== "password" && e.target.id !== "import-json" && e.target.type !== "file") dirty = true;
+   if (e.target.type !== "password" && e.target.id !== "import-json" && e.target.type !== "file" && !e.target.dataset.local) dirty = true;
  });
  $(id).addEventListener("change", e => {
-   if (e.target.type !== "password" && e.target.id !== "import-json" && e.target.type !== "file") dirty = true;
+   if (e.target.type !== "password" && e.target.id !== "import-json" && e.target.type !== "file" && !e.target.dataset.local) dirty = true;
  });
 }
 
@@ -534,7 +791,13 @@ $("save-config").addEventListener("click", () => perform(async () => {
  for (const input of pending) {
    const value = input.value;
    input.value = "";
-   await api("/api/secret", {name:input.id.slice("secret-".length), value});
+   const name = input.id.slice("secret-".length);
+   const body = {name, value};
+   if (name === "rest" || name.startsWith("rest:")) {
+     const service = name === "rest" ? "servicio_rest" : name.slice(5);
+     body.env_var = ((config.service_adapters || {})[service] || {}).secret_env_var || "REST_API_SECRET";
+   }
+   await api("/api/secret", body);
  }
  dirty = false;
  await refresh(true);

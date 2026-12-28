@@ -131,3 +131,21 @@ td{padding:14px 16px;border-top:1px solid #f0f1f5;color:#344054}
 .service-policy .hint { margin: 0; }
 .service-policy input:not([type="checkbox"]) { width: 100%; box-sizing: border-box; }
 .event-detail { margin-top: 4px; font-size: 12px; overflow-wrap: anywhere; }
+
+.adapter-fields{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.adapter-fields textarea{min-height:58px;resize:vertical;width:100%;box-sizing:border-box}
+.adapter-fields .secret-row input{flex:1;min-width:0}
+.safety-badge{display:inline-flex;align-items:center;border-radius:999px;padding:4px 9px;font-size:11px;font-weight:700;border:1px solid}
+.safety-badge.safe{background:#ecfdf3;color:#067647;border-color:#abefc6}
+.safety-badge.warn{background:#fffaeb;color:#b54708;border-color:#fedf89}
+.safety-badge.danger{background:#fef3f2;color:#b42318;border-color:#fecdca}
+.preview{margin-top:12px}.preview pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f8f9fc;padding:12px;border-radius:8px;font-size:12px}
+@media(max-width:600px){.adapter-fields{grid-template-columns:1fr}}
+
+.binance-account{border:1px solid #e5e7eb;border-radius:8px;padding:8px 10px;margin-top:8px}
+.binance-account:empty{display:none}
+.binance-account.good{border-color:#abefc6;background:#f6fef9}
+.binance-account.bad{border-color:#fecdca;background:#fffbfa;color:#b42318}
+.account-line{margin:2px 0;font-size:13px}
+.account-balances{margin:6px 0;padding-left:18px;font-size:12px}
+.account-warning{margin:6px 0 0;font-size:12px;font-weight:600;color:#b54708}

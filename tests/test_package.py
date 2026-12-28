@@ -422,7 +422,9 @@ class WebTests(Base):
             for value in values.values():
                 self.assertNotIn(value, raw, path)
         status = json.loads(self.req("GET", "/api/status")[1])
-        self.assertTrue(all(v == {"configured": True} for v in status["secrets"].values()))
+        self.assertTrue(all(status["secrets"][name] == {"configured": True} for name in values))
+        self.assertTrue(all(status["secrets"][name] == {"configured": False}
+                            for name in set(status["secrets"]) - set(values)))
         self.assertEqual(self.req("POST", "/api/secret", {"name": "github", "clear": True})[0], 200)
         self.assertFalse(json.loads(self.req("GET", "/api/status")[1])["secrets"]["github"]["configured"])
 

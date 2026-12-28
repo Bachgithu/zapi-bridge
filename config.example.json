@@ -54,6 +54,49 @@
       "allowed_agents": [],
       "require_dual_approval": false,
       "approver_agents": []
+    },
+    "servicio_rest": {
+      "allowed_agents": [],
+      "require_dual_approval": false,
+      "approver_agents": []
+    },
+    "servicio_binance": {
+      "allowed_agents": [],
+      "require_dual_approval": false,
+      "approver_agents": []
+    }
+  },
+  "service_adapters": {
+    "servicio_rest": {
+      "adapter": "rest_api",
+      "endpoint_url": "https://api.example.com/items",
+      "update_url": "https://api.example.com/items/{{external_id}}",
+      "delete_url": "https://api.example.com/items/{{external_id}}",
+      "create_method": "POST",
+      "update_method": "PUT",
+      "delete_method": "DELETE",
+      "auth_type": "bearer",
+      "secret_env_var": "REST_API_SECRET",
+      "static_headers": {},
+      "send_raw_record_json": false,
+      "id_json_path": "id"
+    },
+    "servicio_binance": {
+      "adapter": "binance_spot",
+      "allowed_symbols": [
+        "BTCUSDT",
+        "ETHUSDT"
+      ],
+      "allowed_sides": [
+        "BUY",
+        "SELL"
+      ],
+      "allowed_order_types": [
+        "MARKET",
+        "LIMIT"
+      ],
+      "max_notional_usdt": 15,
+      "test_mode": true
     }
   }
 }

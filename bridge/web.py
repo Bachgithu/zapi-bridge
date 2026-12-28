@@ -143,12 +143,17 @@ class Handler(BaseHTTPRequestHandler):
                 app.save_config(imported)
                 result = {"ok": True}
             elif path == "/api/secret":
-                if set(data) - {"name", "value", "clear"}:
+                if set(data) - {"name", "value", "clear", "env_var"}:
                     deny("blocked_credentials", "Solicitud de credencial no válida.")
                 clear = data.get("clear", False)
                 if type(clear) is not bool:
                     deny("blocked_credentials", "Solicitud de credencial no válida.")
-                app.set_secret(data.get("name"), data.get("value"), clear=clear)
+                app.set_secret(data.get("name"), data.get("value"), clear=clear, env_var=data.get("env_var"))
+                result = {"ok": True}
+            elif path == "/api/binance-url":
+                if set(data) != {"base_url"}:
+                    deny("blocked_allowlist", "Solicitud de servidor Binance no válida.")
+                app.set_binance_url(data.get("base_url"))
                 result = {"ok": True}
             elif path == "/api/kill":
                 action = data.get("action")
@@ -190,6 +195,10 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/interval":
                 app.set_interval(data.get("interval"))
                 result = {"ok": True}
+            elif path == "/api/binance/test-account":
+                if set(data) - {"service"}:
+                    deny("blocked_allowlist", "Solicitud de prueba de Binance no válida.")
+                result = app.test_binance_account()
             elif path == "/api/telegram/detect":
                 app.detect_telegram()
                 result = {"ok": True}

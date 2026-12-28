@@ -188,10 +188,55 @@ class GitHubIssuesAdapter(GuardedAdapter):
 
 class DryRunAdapter:
     """Adaptador en memoria. No tiene transporte ni credenciales."""
-    def __init__(self, service, cfg=None):
+    def __init__(self, service, cfg=None, ledger=None, env_path=None):
         self.service = service
         self.cfg = cfg
         self.operations = []
+        self.ledger = ledger
+        self.env_path = env_path
+        self.message = None
+
+    def _kind(self):
+        from .security import adapter_kind
+        return adapter_kind(self.cfg, self.service) if self.cfg is not None else None
+
+    def _binance(self):
+        from .binance import BinanceAdapter
+        return BinanceAdapter(self.cfg, self.service, env_path=self.env_path, ledger=self.ledger)
+
+    def preflight_order(self, action, external_id, record, ob, state):
+        from .rest import build_request, _name
+        if self._kind() == "rest_api":
+            build_request(self.cfg, self.service, _name(action), external_id, ob)
+        elif self._kind() == "binance_spot":
+            if action == "crear" and ob.get("objective") != "crear":
+                deny("blocked_risk", "Binance no vuelve a crear una orden mediante deshacer.")
+            self._binance().preview(action, external_id, ob)
+
+    def _preview(self, action, external_id, ob):
+        from .rest import build_request, _name, stable_id
+        kind = self._kind()
+        if kind == "rest_api":
+            preview = build_request(self.cfg, self.service, _name(action), external_id, ob)
+            result_id = stable_id(self.cfg, ob) if action == "crear" else external_id
+        else:
+            b = self._binance()
+            preview = b.preview(action, external_id, ob)
+            if action == "crear":
+                params = preview["payload"]
+                result_id = params["newClientOrderId"]
+                from .binance import base_url, read_env_file
+                env = read_env_file(self.env_path) if self.env_path is not None else {}
+                b._put({
+                    "client_order_id": result_id, "order_id": None, "symbol": params["symbol"],
+                    "side": params["side"], "type": params["type"],
+                    "test_mode": preview["test_mode"], "base_url": base_url(env),
+                    "status": "DRY_RUN", "notional_usdt": preview["notional_usdt"],
+                })
+            else:
+                result_id = external_id
+        self.operations.append({"action": action, "external_id": result_id, **preview})
+        return result_id
 
     def _record_operation(self, op, method):
         if self.service == "servicio_telegram":
@@ -201,21 +246,29 @@ class DryRunAdapter:
         self.operations.append(op)
 
     def create(self, record, ob):
+        if self._kind():
+            return self._preview("crear", None, ob)
         record = checked_record(self.service, record)
         eid = ("dry-" + str(ob["revision"])) if self.service == "servicio_calendario" else str(ob["revision"])
         self._record_operation({"action": "crear", "external_id": eid, "record": record}, "sendMessage")
         return eid
 
     def update(self, external_id, record, ob):
+        if self._kind():
+            return self._preview("actualizar", external_id, ob)
         record = checked_record(self.service, record)
         self._record_operation({"action": "actualizar", "external_id": external_id, "record": record}, "editMessageText")
         return external_id
 
     def delete(self, external_id, ob):
+        if self._kind():
+            return self._preview("eliminar", external_id, ob)
         self._record_operation({"action": "eliminar", "external_id": external_id}, "deleteMessage")
         return external_id
 
     def restore(self, external_id, record, ob):
+        if self._kind():
+            return self._preview("crear", None, ob)
         if self.service == "servicio_github" and external_id:
             record = checked_record(self.service, record)
             self.operations.append({"action": "reabrir", "external_id": external_id, "record": record})

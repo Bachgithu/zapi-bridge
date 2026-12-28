@@ -23,7 +23,7 @@ from .transport import HttpTransport, TransportError
 from .webhook import WebhookAdapter, parse_webhook_url
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.2.0"
+VERSION = "0.3.2"
 SECRETS = {
     "hifas": "HIFAS_BRIDGE_AGENT_KEY",
     "telegram": "ZAPI_TELEGRAM_BOT_TOKEN",
@@ -43,9 +43,35 @@ CONFIG_KEYS = {
     "packaged", "agent_id", "organization_id", "place_id", "tool_id", "tool_version",
     "definition_hash", "allowed_agents", "allowed_organizations", "services",
     "max_writes_per_minute", "max_writes_per_hour", "watch_interval", "service_policies",
-} | {f for fields in SERVICE_FIELDS.values() for f in fields}
+} | {f for fields in SERVICE_FIELDS.values() for f in fields} | {"service_adapters"}
 
 SECRET_ENVS = set(SECRETS.values()) | {READER_ENV}
+BINANCE_ENVS = {"BINANCE_API_KEY", "BINANCE_API_SECRET", "BINANCE_BASE_URL", "BINANCE_PROXY_URL"}
+
+def is_rest_env(name):
+    from .rest import rest_env_name
+    if not isinstance(name, str) or not re.search(r"_(SECRET|TOKEN|KEY|PASSWORD|CREDENTIALS)$", name):
+        return False
+    try:
+        rest_env_name(name)
+        return True
+    except Blocked:
+        return False
+
+def secret_values(env):
+    out = []
+    for k, v in env.items():
+        if v and k not in ("BRIDGE_ENABLED", "BINANCE_BASE_URL"):
+            out.append(v)
+            if k == "BINANCE_PROXY_URL":
+                from urllib.parse import urlsplit, unquote
+                try:
+                    p = urlsplit(v)
+                    if p.password:
+                        out.extend([p.password, unquote(p.password)])
+                except ValueError:
+                    pass
+    return out
 
 SECRET_PATTERNS = re.compile(
     r"(?:[0-9]{5,}:[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
@@ -179,7 +205,7 @@ class App:
                 deny("blocked_credentials", "El archivo local .env tiene una línea no válida.")
             k, v = line.split("=", 1)
             k, v = k.strip(), v.strip()
-            if k not in allowed:
+            if k not in allowed and k not in BINANCE_ENVS and not is_rest_env(k):
                 deny("blocked_credentials", "El archivo local .env contiene una variable no permitida.")
             if k in out:
                 deny("blocked_credentials", "El archivo local .env contiene variables duplicadas.")
@@ -212,7 +238,7 @@ class App:
             env = self.read_local_env()
         except Blocked:
             env = {}
-        secrets = [v for k, v in env.items() if k in SECRET_ENVS and v]
+        secrets = secret_values(env)
         if isinstance(value, str):
             for secret in sorted(secrets, key=len, reverse=True):
                 value = value.replace(secret, "[oculto]")
@@ -256,14 +282,19 @@ class App:
 
         known_secrets = []
         try:
-            known_secrets = [v for k, v in self.read_local_env().items()
-                             if k in SECRET_ENVS and v]
+            known_secrets = secret_values(self.read_local_env())
         except Blocked:
             pass
 
         def inspect(obj):
             if isinstance(obj, dict):
                 for k, v in obj.items():
+                    if k == "secret_env_var":
+                        from .rest import rest_env_name
+                        rest_env_name(v)
+                        if not is_rest_env(v):
+                            deny("blocked_credentials", "secret_env_var debe terminar en _SECRET, _TOKEN, _KEY, _PASSWORD o _CREDENTIALS.")
+                        continue
                     if k != "telegram_token_env" and k != "webhook_require_secret" and re.search(
                             r"(?i)token|secret|password|passwd|credential|api[_-]?key|authorization|private", str(k)):
                         deny("blocked_credentials", "La configuración importada no debe contener credenciales. Guarda los tokens en la pestaña de servicios.")
@@ -287,7 +318,9 @@ class App:
 
         if "service_policies" in cfg:
             from .policy import normalize_policies
-            cfg["service_policies"] = normalize_policies(cfg["service_policies"])
+            custom = cfg.get("service_adapters", {})
+            cfg["service_policies"] = normalize_policies(
+                cfg["service_policies"], tuple(custom) if isinstance(custom, dict) else ())
         cfg["packaged"] = True
         cfg.setdefault("tool_version", 1)
         cfg.setdefault("services", [])
@@ -311,9 +344,28 @@ class App:
         if type(cfg["tool_version"]) is not int or cfg["tool_version"] < 1:
             deny("blocked_allowlist", "tool_version no válido.")
         services = cfg["services"]
-        if (not isinstance(services, list) or any(not isinstance(s, str) or s not in SERVICES for s in services)
+        from .security import configured_services
+        if (not isinstance(services, list) or any(not isinstance(s, str) or s not in configured_services(cfg) for s in services)
                 or len(set(services)) != len(services)):
             deny("blocked_allowlist", "Lista de servicios no permitida.")
+        if "service_adapters" in cfg:
+            from .security import custom_service_name
+            adapters = cfg["service_adapters"]
+            if not isinstance(adapters, dict) or len(adapters) > 28:
+                deny("blocked_allowlist", "service_adapters debe ser un objeto por servicio.")
+            for service, options in adapters.items():
+                if (not custom_service_name(service) or not isinstance(options, dict)
+                        or options.get("adapter") not in ("rest_api", "binance_spot")):
+                    deny("blocked_allowlist", "Servicio personalizado no válido en service_adapters.")
+                from .rest import REST_KEYS
+                from .binance import BINANCE_KEYS
+                allowed_fields = REST_KEYS if options["adapter"] == "rest_api" else BINANCE_KEYS
+                if set(options) - allowed_fields:
+                    deny("blocked_allowlist", f"Campos no permitidos en service_adapters.{service}.")
+                if service == "servicio_rest" and options["adapter"] != "rest_api":
+                    deny("blocked_allowlist", "servicio_rest debe usar rest_api.")
+                if service == "servicio_binance" and options["adapter"] != "binance_spot":
+                    deny("blocked_allowlist", "servicio_binance debe usar binance_spot.")
         for k, pat in [("allowed_agents", r"ag_[a-f0-9]{16}"),
                        ("allowed_organizations", r"org_[a-f0-9]{14}")]:
             vals = cfg[k]
@@ -393,20 +445,74 @@ class App:
                 atomic_write(self.config_path, json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
             return cfg
 
-    def set_secret(self, name, value=None, clear=False):
-        if name not in SECRETS:
+    def secret_key(self, name, env_var=None):
+        if not isinstance(name, str):
             deny("blocked_credentials", "Credencial desconocida.")
+        if name in SECRETS and env_var is None:
+            return SECRETS[name]
+        fixed = {
+            "binance_key": "BINANCE_API_KEY",
+            "binance_secret": "BINANCE_API_SECRET",
+            "binance_proxy": "BINANCE_PROXY_URL",
+        }
+        if name in fixed and env_var is None:
+            return fixed[name]
+        if name == "rest" or name.startswith("rest:"):
+            service = "servicio_rest" if name == "rest" else name[5:]
+            if env_var is not None:
+                key = env_var
+            else:
+                cfg = self.load_config() if self.config_path.exists() else {}
+                options = cfg.get("service_adapters", {}).get(service, {})
+                key = options.get("secret_env_var", "REST_API_SECRET")
+            if not is_rest_env(key):
+                deny("blocked_credentials", "Nombre de variable de credencial REST no válido.")
+            return key
+        deny("blocked_credentials", "Credencial desconocida.")
+
+    def set_binance_url(self, value):
+        from .binance import base_url
+        if not isinstance(value, str):
+            deny("blocked_allowlist", "BINANCE_BASE_URL no válida.")
+        value = value.strip()
+        if value:
+            value = base_url({"BINANCE_BASE_URL": value})
         with self.mutex:
-            if not clear:
-                if (not isinstance(value, str) or not value or len(value) > 8192
-                        or any(ord(c) < 33 or ord(c) > 126 for c in value)):
-                    deny("blocked_credentials", "La credencial está vacía o contiene caracteres no válidos.")
-                if name == "telegram" and not TOKEN_RE.fullmatch(value):
-                    deny("blocked_credentials", "La credencial de Telegram no tiene un formato válido.")
             with self.cycle_lock():
                 self._pause()
                 env = self.read_local_env()
-                key = SECRETS[name]
+                if value:
+                    env["BINANCE_BASE_URL"] = value
+                else:
+                    env.pop("BINANCE_BASE_URL", None)
+                env["BRIDGE_ENABLED"] = "false"
+                self.write_local_env(env)
+
+    def set_secret(self, name, value=None, clear=False, env_var=None):
+        resolved = self.secret_key(name, env_var)
+        with self.mutex:
+            if not clear:
+                rest = name == "rest" or name.startswith("rest:")
+                minimum = 32 if rest else 33
+                if (not isinstance(value, str) or not value or len(value) > 8192
+                        or any(ord(c) < minimum or ord(c) > 126 for c in value)):
+                    deny("blocked_credentials", "La credencial está vacía o contiene caracteres no válidos.")
+                if name == "telegram" and not TOKEN_RE.fullmatch(value):
+                    deny("blocked_credentials", "La credencial de Telegram no tiene un formato válido.")
+                if name == "binance_proxy":
+                    from urllib.parse import urlsplit
+                    try:
+                        p = urlsplit(value)
+                        valid = p.scheme in ("http", "https") and bool(p.hostname) and not p.query and not p.fragment
+                        _ = p.port
+                    except ValueError:
+                        valid = False
+                    if not valid:
+                        deny("blocked_allowlist", "BINANCE_PROXY_URL no es un proxy HTTP válido.")
+            with self.cycle_lock():
+                self._pause()
+                env = self.read_local_env()
+                key = resolved
                 if name == "hifas":
                     env.pop(SECRETS["hifas"], None)
                     env.pop(READER_ENV, None)
@@ -483,6 +589,15 @@ class App:
                         name = "webhook"
                     if name and not env.get(SECRETS[name]):
                         deny("blocked_credentials", f"Falta la credencial local para {service}.")
+                    options = cfg.get("service_adapters", {}).get(service, {})
+                    if options.get("adapter") == "rest_api" and options.get("auth_type", "bearer") != "none":
+                        if not env.get(options.get("secret_env_var", "REST_API_SECRET")):
+                            deny("blocked_credentials", f"Falta la credencial local para {service}.")
+                    if options.get("adapter") == "binance_spot":
+                        if not env.get("BINANCE_API_KEY") or not env.get("BINANCE_API_SECRET"):
+                            deny("blocked_credentials", f"Faltan las credenciales locales para {service}.")
+                        from .binance import base_url
+                        base_url(env)
                 if "BRIDGE_ENABLED" in self.process_env and self.process_env.get("BRIDGE_ENABLED") != "true":
                     deny("blocked_kill_switch", "BRIDGE_ENABLED está desactivado en el entorno del proceso.")
                 if not self.config_path.exists():
@@ -541,6 +656,16 @@ class App:
                     ledger = Ledger(self.runtime, "live", cfg)
                     results = []
                     try:
+                        from .rest import RestAdapter
+                        from .binance import BinanceAdapter
+                        for service in services:
+                            kind = cfg.get("service_adapters", {}).get(service, {}).get("adapter")
+                            if kind == "rest_api":
+                                adapters[service] = RestAdapter(cfg, service, env=env, live=True, stop_file=stop)
+                            elif kind == "binance_spot":
+                                adapters[service] = BinanceAdapter(
+                                    cfg, service, env_path=self.env_path, env=env, live=True,
+                                    stop_file=stop, ledger=ledger)
                         bridge = Bridge(cfg, source, ledger, adapters, env=env, live=True, stop_file=stop)
                         for service in services:
                             if self.blocked_reason(True):
@@ -580,7 +705,8 @@ class App:
                     src.close()
             ledger = Ledger(tmp, "dry-run", cfg)
             try:
-                adapters = {s: DryRunAdapter(s, cfg) for s in cfg["services"]}
+                adapters = {s: DryRunAdapter(s, cfg, ledger=ledger, env_path=self.env_path)
+                            for s in cfg["services"]}
                 bridge = Bridge(cfg, source, ledger, adapters, env={}, live=False)
                 results = [bridge.sync(s) for s in cfg["services"]]
                 operations = [{"service": s, **op} for s, a in adapters.items() for op in a.operations]
@@ -647,6 +773,12 @@ class App:
             finally:
                 ledger.close()
         return {"mode": "sample", "results": output, "operations": []}
+
+    def test_binance_account(self):
+        """Prueba de conexión de solo lectura con Binance (GET /api/v3/account)."""
+        from .binance import check_account
+        with self.mutex:
+            return self.redact(check_account(self.env_path))
 
     def detect_telegram(self):
         with self.mutex:
@@ -823,16 +955,29 @@ class App:
     def status(self):
         cfg = self.load_config()
         env = self.read_local_env()
+        secrets_status = {name: {"configured": bool(env.get(key) or (name == "hifas" and env.get(READER_ENV)))}
+                          for name, key in SECRETS.items()}
+        for name, key in (("binance_key", "BINANCE_API_KEY"), ("binance_secret", "BINANCE_API_SECRET"),
+                          ("binance_proxy", "BINANCE_PROXY_URL")):
+            secrets_status[name] = {"configured": bool(env.get(key))}
+        rest_services = {"servicio_rest"} | {
+            s for s, o in cfg.get("service_adapters", {}).items() if o.get("adapter") == "rest_api"}
+        for service in rest_services:
+            options = cfg.get("service_adapters", {}).get(service, {})
+            key = options.get("secret_env_var", "REST_API_SECRET")
+            name = "rest" if service == "servicio_rest" else "rest:" + service
+            secrets_status[name] = {"configured": bool(env.get(key))}
+        from .binance import DEFAULT_BASE_URL
         return self.redact({
             "version": VERSION,
+            "binance_connection": {"base_url": env.get("BINANCE_BASE_URL") or DEFAULT_BASE_URL},
             "config": cfg,
             "saved": self.config_path.exists(),
             "active": self.blocked_reason(True) is None,
             "stopped": self.stop_file.exists(),
             "watching": self.watching(),
             "watch_mode": self.watch_mode if self.watching() else None,
-            "secrets": {name: {"configured": bool(env.get(key) or (name == "hifas" and env.get(READER_ENV)))}
-                        for name, key in SECRETS.items()},
+            "secrets": secrets_status,
             "events": self.events(),
             "last_result": self.last_result,
         })

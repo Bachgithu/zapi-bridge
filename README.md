@@ -1,10 +1,10 @@
-# ZAPI Bridge 0.2.0
+# ZAPI Bridge 0.3.2
 
 Código fuente / Source code: https://github.com/Bachgithu/zapi-bridge · Descargas / Downloads: https://github.com/Bachgithu/zapi-bridge/releases/latest · Licencia / License: MIT
 
 ## Español
 
-Puente local entre tus agentes en hifas y Telegram, GitHub Issues, Google Calendar o un webhook HTTPS. Las credenciales se guardan únicamente en tu equipo. Requiere **Python 3.10 o superior**; no necesita instalar paquetes adicionales.
+Puente local entre tus agentes en hifas y Telegram, GitHub Issues, Google Calendar, un webhook HTTPS, cualquier API REST (`rest_api`) o Binance Spot (`binance_spot`). Las credenciales se guardan únicamente en tu equipo. Requiere **Python 3.10 o superior**; no necesita instalar paquetes adicionales.
 
 1. **Descomprime** el archivo ZIP en una carpeta donde tengas permiso de escritura.
 2. **Abre el panel:** en Windows, haz doble clic en `start-windows.bat`. En Mac o Linux, ejecuta `./start-mac-linux.sh` (en Mac también puedes hacer doble clic en `start-mac.command`). Se abrirá `http://127.0.0.1:8787`.
@@ -60,6 +60,36 @@ Sustituye esos identificadores de ejemplo por los de tus agentes. Una lista vac�
 
 `config.example.json` es una plantilla: reemplaza los marcadores por tus propios datos antes de importarla.
 
+## REST genérico / Generic REST (`rest_api`)
+
+Añade `servicio_rest` a `services` y configura `service_adapters.servicio_rest`, como en `config.example.json`. Puedes definir otros servicios con nombres `servicio_*` en `service_adapters`. / Add `servicio_rest` to `services` and configure `service_adapters.servicio_rest` as shown in `config.example.json`. Additional `servicio_*` services can be defined in `service_adapters`.
+
+- `endpoint_url` es el destino predeterminado. `create_url`, `update_url` y `delete_url` permiten cambiarlo por operación; las dos últimas admiten `{{external_id}}`. Métodos predeterminados: `POST`, `PUT` y `DELETE` (`create_method`, `update_method`, `delete_method`). / Default destination and optional per-operation URLs and methods.
+- `auth_type`: `bearer`, `api_key_header`, `basic` o `none`. `auth_header_name` indica el encabezado para `api_key_header` (por ejemplo, `X-API-Key`). La credencial se guarda solo en el `.env` local, en la variable indicada por `secret_env_var` (predeterminada: `REST_API_SECRET`; termina en `_SECRET`, `_TOKEN`, `_KEY`, `_PASSWORD` o `_CREDENTIALS`). Para `basic`, guarda `usuario:contraseña`. / Credentials are stored only in the local `.env` file.
+- `static_headers`: encabezados no secretos. `payload_template`: cadena JSON con `{{record}}`, `{{objective}}`, `{{revision}}`, `{{service}}`, `{{request_id}}`, `{{proposed_by}}` o `{{confirmed_by}}`. Sin plantilla se envía un objeto con esos campos; con `send_raw_record_json: true` se envía directamente el JSON del registro. / Static headers, payload templates, and raw JSON records.
+- `id_json_path`: ruta separada por puntos para guardar el identificador de la respuesta, por ejemplo `id` o `data.id`. / Dotted path used to extract the external identifier.
+- Solo HTTPS público, sin redirecciones. `allow_local: true` permite además un servidor local de pruebas en loopback. Para Binance se debe usar el adaptador dedicado. / Public HTTPS only, no redirects. `allow_local: true` also permits a loopback test server. Use the dedicated adapter for Binance.
+
+## Binance Spot (`binance_spot`)
+
+Añade `servicio_binance` a `services`. Las credenciales se leen **solo** del archivo local `.env`:
+
+```dotenv
+BINANCE_API_KEY="..."
+BINANCE_API_SECRET="..."
+BINANCE_BASE_URL="https://testnet.binance.vision"
+# BINANCE_PROXY_URL="http://127.0.0.1:8080"
+```
+
+- `allowed_symbols` es obligatorio y no puede estar vacío. Solo admite pares cotizados en USDT. `allowed_sides`: `BUY`, `SELL`. `allowed_order_types`: `MARKET`, `LIMIT`.
+- `max_notional_usdt`: máximo por orden, 15 USDT de forma predeterminada. Se verifica con `quoteOrderQty` para MARKET y con `quantity * price` para LIMIT. Si no se puede verificar, la orden se bloquea.
+- `test_mode: true` (predeterminado) usa `POST /api/v3/order/test`. Solo `test_mode: false` usa `POST /api/v3/order`. El servidor predeterminado es Binance Spot Testnet; para operar con dinero real, el propietario debe configurar explícitamente `https://api.binance.com`.
+- Registro HEL para crear: `{"symbol":"BTCUSDT","side":"BUY","type":"MARKET","quoteOrderQty":"10"}` o `{"symbol":"BTCUSDT","side":"BUY","type":"LIMIT","quantity":"0.0002","price":"50000","timeInForce":"GTC"}`.
+- `eliminar` o `deshacer` cancela una orden límite abierta después de consultar su estado. Una orden ya ejecutada no se cancela ni se revierte. No se admiten actualizaciones de órdenes.
+- El botón **Probar conexión / leer cuenta Binance** (`check_account`) hace consultas de solo lectura firmadas con HMAC-SHA256: `GET /api/v3/account` muestra el tipo de cuenta, `canTrade` y los saldos distintos de cero, y luego `GET /sapi/v1/account/apiRestrictions` consulta el permiso de retiro de la propia clave API (`enableWithdrawals`). El aviso de retiro solo aparece si la clave tiene ese permiso; `canWithdraw` de `/api/v3/account` describe la cuenta, no la clave, y no genera aviso. Si `apiRestrictions` no está disponible (por ejemplo, en Testnet), no se muestra ningún aviso. No crea órdenes. / The **Test Binance connection / read account** button (`check_account`) reads the account and, when available, the API key restrictions; the withdrawal warning depends only on the key's `enableWithdrawals`. It never creates orders.
+- El adaptador no permite retiros, transferencias, margen ni futuros. Se recomienda `require_dual_approval: true`. Usa una clave de Binance con permisos solo de Spot y sin permisos de retiro.
+- English: Binance Spot enforces local symbol, side, order-type, and USDT limits before sending any request. Test mode is enabled by default. Cancellation only applies to open limit orders; filled orders are never reversed. Withdrawals, transfers, margin, and futures are not supported.
+
 ### Pruebas
 
 ```bash
@@ -68,7 +98,7 @@ python3 -m unittest discover -s tests -v
 
 ## English
 
-A local bridge between your agents in hifas and Telegram, GitHub Issues, Google Calendar, or an HTTPS webhook. Credentials are stored only on your computer. Requires **Python 3.10 or later**, with no additional packages.
+A local bridge between your agents in hifas and Telegram, GitHub Issues, Google Calendar, an HTTPS webhook, any REST API (`rest_api`), or Binance Spot (`binance_spot`, including the read-only `check_account` connection test). Credentials are stored only on your computer. Requires **Python 3.10 or later**, with no additional packages.
 
 1. **Unzip** the archive into a writable folder.
 2. **Open the panel:** on Windows, double-click `start-windows.bat`. On Mac, double-click `start-mac.command`; on Mac or Linux, you can also run `./start-mac-linux.sh`. Your browser opens `http://127.0.0.1:8787`.
