@@ -1,0 +1,17 @@
+{
+  "agent_id": "ag_1111111111111111",
+  "organization_id": "org_11111111111111",
+  "place_id": "pl_11111111111111",
+  "tool_id": "ht_11111111111111",
+  "tool_version": 1,
+  "definition_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+  "services": [
+    "servicio_telegram"
+  ],
+  "telegram_channel": "@example_channel",
+  "telegram_chat_id": -1002222222222,
+  "telegram_bot_id": 2222222222,
+  "telegram_token_env": "ZAPI_DEMO_TELEGRAM_BOT_TOKEN",
+  "max_writes_per_minute": 3,
+  "max_writes_per_hour": 10
+}

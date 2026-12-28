@@ -1,0 +1,37 @@
+{
+  "packaged": true,
+  "organization_id": "org_11111111111111",
+  "place_id": "pl_11111111111111",
+  "tool_id": "ht_11111111111111",
+  "tool_version": 1,
+  "definition_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+  "agent_id": "ag_1111111111111111",
+  "allowed_agents": [
+    "ag_1111111111111111"
+  ],
+  "allowed_organizations": [
+    "org_11111111111111"
+  ],
+  "services": [
+    "servicio_telegram",
+    "servicio_github",
+    "servicio_calendario"
+  ],
+  "telegram_custom": true,
+  "telegram_channel": "@example_channel",
+  "telegram_chat_id": -1002222222222,
+  "telegram_bot_id": 2222222222,
+  "telegram_token_env": "ZAPI_TELEGRAM_BOT_TOKEN",
+  "github_repo": "example-owner/hifas-hel-demo",
+  "dedicated_test_repo": true,
+  "calendar_id": "3333333333333333333333333333333333333333333333333333333333333333@group.calendar.google.com",
+  "webhook_url": "https://hooks.example.com/zapi",
+  "webhook_allowed_urls": [
+    "https://hooks.example.com/zapi"
+  ],
+  "webhook_header": "X-ZAPI-Secret",
+  "webhook_require_secret": false,
+  "max_writes_per_minute": 3,
+  "max_writes_per_hour": 10,
+  "watch_interval": 30
+}

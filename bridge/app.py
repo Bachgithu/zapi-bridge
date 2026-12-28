@@ -1,0 +1,843 @@
+import copy
+import json
+import os
+import re
+import shutil
+import sqlite3
+import tempfile
+import threading
+import time
+from collections.abc import Mapping
+from contextlib import contextmanager
+from pathlib import Path
+
+from .adapters import DryRunAdapter, GitHubIssuesAdapter, GoogleCalendarAdapter
+from .core import Bridge
+from .hifas import HifasSource, READER_ENV, load_agent_key
+from .ledger import Ledger, append_startup_audit
+from .security import (
+    Blocked, SERVICES, deny, telegram_env_name, validate_config, _no_duplicates,
+)
+from .telegram import TelegramAdapter, TOKEN_RE
+from .transport import HttpTransport, TransportError
+from .webhook import WebhookAdapter, parse_webhook_url
+
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = "0.2.0"
+SECRETS = {
+    "hifas": "HIFAS_BRIDGE_AGENT_KEY",
+    "telegram": "ZAPI_TELEGRAM_BOT_TOKEN",
+    "github": "HIFAS_BRIDGE_GITHUB_TOKEN",
+    "calendar": "HIFAS_BRIDGE_GOOGLE_ACCESS_TOKEN",
+    "webhook": "ZAPI_WEBHOOK_SECRET",
+}
+SERVICE_FIELDS = {
+    "servicio_calendario": ("calendar_id",),
+    "servicio_github": ("github_repo", "dedicated_test_repo"),
+    "servicio_telegram": ("telegram_channel", "telegram_chat_id", "telegram_bot_id",
+                          "telegram_token_env", "telegram_custom"),
+    "servicio_webhook": ("webhook_url", "webhook_allowed_urls", "webhook_header",
+                         "webhook_require_secret"),
+}
+CONFIG_KEYS = {
+    "packaged", "agent_id", "organization_id", "place_id", "tool_id", "tool_version",
+    "definition_hash", "allowed_agents", "allowed_organizations", "services",
+    "max_writes_per_minute", "max_writes_per_hour", "watch_interval", "service_policies",
+} | {f for fields in SERVICE_FIELDS.values() for f in fields}
+
+SECRET_ENVS = set(SECRETS.values()) | {READER_ENV}
+
+SECRET_PATTERNS = re.compile(
+    r"(?:[0-9]{5,}:[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
+    r"|hbr_[A-Za-z0-9_-]{16,}|ya29\.[A-Za-z0-9_-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)")
+
+def parse_json(raw):
+    try:
+        return json.loads(raw, object_pairs_hook=_no_duplicates)
+    except Blocked:
+        raise
+    except (ValueError, TypeError, UnicodeError):
+        deny("blocked_allowlist", "JSON no válido.")
+
+def atomic_write(path, text):
+    path = Path(path)
+    if path.is_symlink():
+        deny("blocked_allowlist", "No se permite escribir sobre enlaces simbólicos.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".zapi-", dir=str(path.parent))
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            fd = None
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        os.chmod(path, 0o600)
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+def validate_interval(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        deny("blocked_allowlist", "El intervalo debe ser un número de segundos.")
+    if not 10 <= value <= 86400:
+        deny("blocked_allowlist", "El intervalo debe estar entre 10 y 86400 segundos.")
+    return value
+
+class DynamicEnv(Mapping):
+    def __init__(self, app):
+        self.app = app
+
+    def _values(self):
+        return self.app.environment()
+
+    def __getitem__(self, key):
+        return self._values()[key]
+
+    def __iter__(self):
+        return iter(self._values())
+
+    def __len__(self):
+        return len(self._values())
+
+    def __repr__(self):
+        return "<DynamicEnv>"
+
+
+def sample_config():
+    """Datos ficticios usados únicamente por la demostración sin conexión."""
+    agent = "ag_" + "0" * 16
+    org = "org_" + "0" * 14
+    return {
+        "packaged": True,
+        "organization_id": org,
+        "place_id": "pl_" + "0" * 14,
+        "tool_id": "ht_" + "0" * 14,
+        "tool_version": 1,
+        "definition_hash": "0" * 64,
+        "agent_id": agent,
+        "allowed_agents": [agent],
+        "allowed_organizations": [org],
+        "services": list(SERVICES),
+        "telegram_custom": True,
+        "telegram_channel": "@tu_canal",
+        "telegram_chat_id": -1000000000000,
+        "telegram_bot_id": 1000000000,
+        "telegram_token_env": "ZAPI_TELEGRAM_BOT_TOKEN",
+        "github_repo": "owner/bridge-demo",
+        "dedicated_test_repo": True,
+        "calendar_id": "example-calendar@group.calendar.google.com",
+        "webhook_url": "https://hooks.example.com/zapi",
+        "webhook_allowed_urls": ["https://hooks.example.com/zapi"],
+        "webhook_header": "X-ZAPI-Secret",
+        "webhook_require_secret": False,
+        "max_writes_per_minute": 3,
+        "max_writes_per_hour": 10,
+        "watch_interval": 30,
+    }
+
+
+class App:
+    def __init__(self, root=ROOT, transport=None, webhook_transport=None, process_env=None):
+        self.root = Path(root).resolve()
+        self.runtime = self.root / "runtime"
+        self.config_path = self.root / "config.local.json"
+        self.env_path = self.root / ".env"
+        self.stop_file = self.runtime / "STOP"
+        self.transport = HttpTransport() if transport is None else transport
+        self.webhook_transport = webhook_transport
+        self.process_env = os.environ if process_env is None else process_env
+        self.mutex = threading.RLock()
+        self.watch_thread = None
+        self.watch_cancel = threading.Event()
+        self.watch_mode = None
+        self.last_result = None
+
+    # ---------- almacenamiento ----------
+    def read_local_env(self):
+        if not self.env_path.exists():
+            return {}
+        if self.env_path.is_symlink():
+            deny("blocked_credentials", "El archivo .env no puede ser un enlace simbólico.")
+        try:
+            if os.name != "nt" and self.env_path.stat().st_mode & 0o077:
+                os.chmod(self.env_path, 0o600)
+            lines = self.env_path.read_text(encoding="utf-8-sig").splitlines()
+        except (OSError, UnicodeError):
+            deny("blocked_credentials", "No se pudo leer el archivo local .env.")
+        out = {}
+        allowed = SECRET_ENVS | {"BRIDGE_ENABLED"}
+        for line in lines:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if "=" not in line:
+                deny("blocked_credentials", "El archivo local .env tiene una línea no válida.")
+            k, v = line.split("=", 1)
+            k, v = k.strip(), v.strip()
+            if k not in allowed:
+                deny("blocked_credentials", "El archivo local .env contiene una variable no permitida.")
+            if k in out:
+                deny("blocked_credentials", "El archivo local .env contiene variables duplicadas.")
+            if v.startswith('"'):
+                try:
+                    v = json.loads(v)
+                except ValueError:
+                    deny("blocked_credentials", "El archivo local .env tiene un valor no válido.")
+            elif len(v) >= 2 and v[0] == v[-1] == "'":
+                v = v[1:-1]
+            if not isinstance(v, str):
+                deny("blocked_credentials", "El archivo local .env tiene un valor no válido.")
+            out[k] = v
+        return out
+
+    def write_local_env(self, values):
+        text = "".join(f"{k}={json.dumps(v, ensure_ascii=True)}\n" for k, v in sorted(values.items()))
+        atomic_write(self.env_path, text)
+
+    def environment(self):
+        env = dict(self.read_local_env())
+        if "BRIDGE_ENABLED" in self.process_env and self.process_env.get("BRIDGE_ENABLED") != "true":
+            env["BRIDGE_ENABLED"] = "false"
+        if self.stop_file.exists():
+            env["BRIDGE_ENABLED"] = "false"
+        return env
+
+    def redact(self, value):
+        try:
+            env = self.read_local_env()
+        except Blocked:
+            env = {}
+        secrets = [v for k, v in env.items() if k in SECRET_ENVS and v]
+        if isinstance(value, str):
+            for secret in sorted(secrets, key=len, reverse=True):
+                value = value.replace(secret, "[oculto]")
+            return SECRET_PATTERNS.sub("[oculto]", value)
+        if isinstance(value, list):
+            return [self.redact(v) for v in value]
+        if isinstance(value, dict):
+            return {k: self.redact(v) for k, v in value.items()}
+        return value
+
+    def example(self):
+        return parse_json((ROOT / "config.example.json").read_text(encoding="utf-8"))
+
+    def load_config(self):
+        if self.config_path.exists():
+            try:
+                raw = self.config_path.read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeError):
+                deny("blocked_allowlist", "No se pudo leer config.local.json.")
+            return self.normalize(parse_json(raw))
+        # Plantilla inicial sin destinos: el usuario debe completar sus propios datos.
+        cfg = copy.deepcopy(self.example())
+        for k in ("organization_id", "place_id", "tool_id", "definition_hash", "agent_id",
+                  "telegram_channel", "github_repo", "calendar_id"):
+            cfg[k] = ""
+        for k in ("allowed_agents", "allowed_organizations"):
+            cfg[k] = []
+        cfg["telegram_chat_id"] = None
+        cfg["telegram_bot_id"] = None
+        cfg["services"] = []
+        return cfg
+
+    def normalize(self, data):
+        if not isinstance(data, dict):
+            deny("blocked_allowlist", "La configuración debe ser un objeto JSON.")
+        cfg = copy.deepcopy(data)
+        if "org_id" in cfg:
+            if "organization_id" in cfg and cfg["organization_id"] != cfg["org_id"]:
+                deny("blocked_allowlist", "La configuración contiene organizaciones diferentes.")
+            cfg["organization_id"] = cfg.pop("org_id")
+
+        known_secrets = []
+        try:
+            known_secrets = [v for k, v in self.read_local_env().items()
+                             if k in SECRET_ENVS and v]
+        except Blocked:
+            pass
+
+        def inspect(obj):
+            if isinstance(obj, dict):
+                for k, v in obj.items():
+                    if k != "telegram_token_env" and k != "webhook_require_secret" and re.search(
+                            r"(?i)token|secret|password|passwd|credential|api[_-]?key|authorization|private", str(k)):
+                        deny("blocked_credentials", "La configuración importada no debe contener credenciales. Guarda los tokens en la pestaña de servicios.")
+                    inspect(v)
+            elif isinstance(obj, list):
+                for v in obj:
+                    inspect(v)
+            elif isinstance(obj, str):
+                if SECRET_PATTERNS.search(obj) or any(s in obj for s in known_secrets):
+                    deny("blocked_credentials", "La configuración contiene una posible credencial. Guarda los tokens por separado.")
+        inspect(cfg)
+
+        unknown = set(cfg) - CONFIG_KEYS
+        if unknown:
+            deny("blocked_allowlist", "Campos de configuración no permitidos: " +
+                 ", ".join(sorted(str(k)[:60] for k in unknown)))
+        if "telegram_token_env" in cfg:
+            name = telegram_env_name(cfg)
+            if name not in ("ZAPI_TELEGRAM_BOT_TOKEN", "ZAPI_DEMO_TELEGRAM_BOT_TOKEN"):
+                deny("blocked_credentials", "Variable de Telegram no permitida en este paquete.")
+
+        if "service_policies" in cfg:
+            from .policy import normalize_policies
+            cfg["service_policies"] = normalize_policies(cfg["service_policies"])
+        cfg["packaged"] = True
+        cfg.setdefault("tool_version", 1)
+        cfg.setdefault("services", [])
+        cfg.setdefault("allowed_agents", [cfg.get("agent_id")])
+        cfg.setdefault("allowed_organizations", [cfg.get("organization_id")])
+        cfg.setdefault("max_writes_per_minute", 3)
+        cfg.setdefault("max_writes_per_hour", 10)
+        cfg.setdefault("watch_interval", 30)
+        validate_interval(cfg["watch_interval"])
+
+        patterns = {
+            "agent_id": r"ag_[a-f0-9]{16}",
+            "organization_id": r"org_[a-f0-9]{14}",
+            "place_id": r"pl_[a-f0-9]{14}",
+            "tool_id": r"ht_[a-f0-9]{14}",
+            "definition_hash": r"[a-f0-9]{64}",
+        }
+        for k, pat in patterns.items():
+            if not isinstance(cfg.get(k), str) or not re.fullmatch(pat, cfg[k]):
+                deny("blocked_allowlist", f"Valor no válido: {k}.")
+        if type(cfg["tool_version"]) is not int or cfg["tool_version"] < 1:
+            deny("blocked_allowlist", "tool_version no válido.")
+        services = cfg["services"]
+        if (not isinstance(services, list) or any(not isinstance(s, str) or s not in SERVICES for s in services)
+                or len(set(services)) != len(services)):
+            deny("blocked_allowlist", "Lista de servicios no permitida.")
+        for k, pat in [("allowed_agents", r"ag_[a-f0-9]{16}"),
+                       ("allowed_organizations", r"org_[a-f0-9]{14}")]:
+            vals = cfg[k]
+            if not isinstance(vals, list) or not vals or len(vals) > 50 or any(
+                    not isinstance(v, str) or not re.fullmatch(pat, v) for v in vals):
+                deny("blocked_allowlist", f"Lista no válida: {k}.")
+        if cfg["agent_id"] not in cfg["allowed_agents"]:
+            deny("blocked_allowlist", "El agente no está en la lista de agentes permitidos.")
+        if cfg["organization_id"] not in cfg["allowed_organizations"]:
+            deny("blocked_allowlist", "La organización no está en la lista de organizaciones permitidas.")
+        for k, maximum in [("max_writes_per_minute", 3), ("max_writes_per_hour", 10)]:
+            if type(cfg[k]) is not int or not 1 <= cfg[k] <= maximum:
+                deny("blocked_allowlist", f"Límite no válido: {k}.")
+
+        for k in ("calendar_id", "github_repo", "telegram_channel", "webhook_url", "webhook_header"):
+            if k in cfg and (not isinstance(cfg[k], str) or len(cfg[k]) > 2048):
+                deny("blocked_allowlist", f"Valor no válido: {k}.")
+        for k in ("telegram_chat_id", "telegram_bot_id"):
+            if k in cfg and cfg[k] is not None and type(cfg[k]) is not int:
+                deny("blocked_allowlist", f"Valor no válido: {k}.")
+        for k in ("dedicated_test_repo", "telegram_custom", "webhook_require_secret"):
+            if k in cfg and type(cfg[k]) is not bool:
+                deny("blocked_allowlist", f"Valor no válido: {k}.")
+
+        if "telegram_channel" in cfg or "servicio_telegram" in services:
+            cfg["telegram_custom"] = True
+            cfg["telegram_token_env"] = "ZAPI_TELEGRAM_BOT_TOKEN"
+        if cfg.get("webhook_url"):
+            parse_webhook_url(cfg["webhook_url"])
+            if "webhook_allowed_urls" not in cfg:
+                cfg["webhook_allowed_urls"] = [cfg["webhook_url"]]
+        if "webhook_allowed_urls" in cfg:
+            urls = cfg["webhook_allowed_urls"]
+            if not isinstance(urls, list) or len(urls) > 10:
+                deny("blocked_allowlist", "Lista de webhooks no válida.")
+            for url in urls:
+                parse_webhook_url(url)
+
+        # Los servicios desactivados conservan sus campos para la interfaz,
+        # pero no participan en la ejecución.
+        executable = self.executable(cfg)
+        if executable["services"]:
+            # Telegram puede guardarse antes de detectar sus identificadores.
+            pending_tg = ("servicio_telegram" in executable["services"] and
+                          (executable.get("telegram_chat_id") is None or executable.get("telegram_bot_id") is None))
+            if pending_tg:
+                channel = executable.get("telegram_channel")
+                if not isinstance(channel, str) or not re.fullmatch(r"@[A-Za-z][A-Za-z0-9_]{4,31}", channel):
+                    deny("blocked_allowlist", "Canal de Telegram no válido; usa @nombre_del_canal.")
+                executable["services"] = [s for s in executable["services"] if s != "servicio_telegram"]
+                for f in SERVICE_FIELDS["servicio_telegram"]:
+                    executable.pop(f, None)
+            if executable["services"]:
+                validate_config(executable)
+        return cfg
+
+    @staticmethod
+    def executable(cfg):
+        out = copy.deepcopy(cfg)
+        out.pop("watch_interval", None)
+        for service, fields in SERVICE_FIELDS.items():
+            if service not in out.get("services", []):
+                for f in fields:
+                    out.pop(f, None)
+            else:
+                for f in fields:
+                    if f in out and out[f] is None:
+                        out.pop(f)
+        return out
+
+    def save_config(self, data):
+        with self.mutex:
+            cfg = self.normalize(data)
+            with self.cycle_lock():
+                # Todo cambio de configuración pausa el puente hasta que el propietario lo active.
+                self._pause()
+                atomic_write(self.config_path, json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
+            return cfg
+
+    def set_secret(self, name, value=None, clear=False):
+        if name not in SECRETS:
+            deny("blocked_credentials", "Credencial desconocida.")
+        with self.mutex:
+            if not clear:
+                if (not isinstance(value, str) or not value or len(value) > 8192
+                        or any(ord(c) < 33 or ord(c) > 126 for c in value)):
+                    deny("blocked_credentials", "La credencial está vacía o contiene caracteres no válidos.")
+                if name == "telegram" and not TOKEN_RE.fullmatch(value):
+                    deny("blocked_credentials", "La credencial de Telegram no tiene un formato válido.")
+            with self.cycle_lock():
+                self._pause()
+                env = self.read_local_env()
+                key = SECRETS[name]
+                if name == "hifas":
+                    env.pop(SECRETS["hifas"], None)
+                    env.pop(READER_ENV, None)
+                    if not clear and value.startswith("hbr_"):
+                        key = READER_ENV
+                if clear:
+                    env.pop(key, None)
+                else:
+                    env[key] = value
+                env["BRIDGE_ENABLED"] = "false"
+                self.write_local_env(env)
+
+    # ---------- bloqueo y apagado ----------
+    @contextmanager
+    def cycle_lock(self):
+        self.runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(self.runtime / "cycle.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        acquired = False
+        try:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+            except OSError:
+                deny("blocked_concurrent", "Otra ejecución del puente está activa.")
+            yield
+        finally:
+            if acquired and os.name == "nt":
+                import msvcrt
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            os.close(fd)
+
+    def _pause(self):
+        atomic_write(self.stop_file, "STOP\n")
+        try:
+            env = self.read_local_env()
+        except Blocked:
+            return
+        if self.env_path.exists():
+            env["BRIDGE_ENABLED"] = "false"
+            self.write_local_env(env)
+
+    def pause(self):
+        # La parada nunca espera a que termine una operación de red.
+        atomic_write(self.stop_file, "STOP\n")
+        self.watch_cancel.set()
+        with self.mutex:
+            self._pause()
+            append_startup_audit(self.runtime, "control", "paused", "Puente detenido por el propietario.")
+
+    def activate(self):
+        with self.mutex:
+            with self.cycle_lock():
+                cfg = self.executable(self.load_config())
+                validate_config(cfg)
+                env = self.read_local_env()
+                if not (env.get(READER_ENV) or env.get(SECRETS["hifas"])):
+                    deny("blocked_credentials", "Guarda primero el token de lectura del puente (hbr_...).")
+                load_agent_key(env)
+                needed = {
+                    "servicio_calendario": "calendar",
+                    "servicio_github": "github",
+                    "servicio_telegram": "telegram",
+                }
+                for service in cfg["services"]:
+                    name = needed.get(service)
+                    if service == "servicio_webhook" and cfg.get("webhook_require_secret"):
+                        name = "webhook"
+                    if name and not env.get(SECRETS[name]):
+                        deny("blocked_credentials", f"Falta la credencial local para {service}.")
+                if "BRIDGE_ENABLED" in self.process_env and self.process_env.get("BRIDGE_ENABLED") != "true":
+                    deny("blocked_kill_switch", "BRIDGE_ENABLED está desactivado en el entorno del proceso.")
+                if not self.config_path.exists():
+                    atomic_write(self.config_path, json.dumps(self.load_config(), ensure_ascii=False, indent=2) + "\n")
+                env["BRIDGE_ENABLED"] = "true"
+                self.write_local_env(env)
+                if self.stop_file.exists():
+                    self.stop_file.unlink()
+                append_startup_audit(self.runtime, "control", "activated", "Puente activado por el propietario.")
+
+    def blocked_reason(self, live=True):
+        if self.stop_file.exists():
+            return "El interruptor de parada está activo."
+        if live:
+            try:
+                if self.environment().get("BRIDGE_ENABLED") != "true":
+                    return "BRIDGE_ENABLED no está activado."
+            except Blocked as e:
+                return e.reason
+        return None
+
+    # ---------- ejecución ----------
+    def run_once(self, live=False, baseline=False):
+        mode = "live" if live else "dry-run"
+        try:
+            with self.cycle_lock():
+                if live:
+                    reason = self.blocked_reason(True)
+                    if reason:
+                        deny("blocked_kill_switch", reason)
+                cfg = self.executable(self.load_config())
+                validate_config(cfg)
+                env = DynamicEnv(self)
+                if not (env.get(READER_ENV) or env.get(SECRETS["hifas"])):
+                    deny("blocked_credentials", "Falta el token de lectura del puente (hbr_...).")
+                key = load_agent_key(env)
+                source = HifasSource(cfg, key, self.transport)
+                services = cfg["services"]
+                if baseline:
+                    return self._baseline(cfg, source, env, live)
+                if live:
+                    adapters = {}
+                    stop = str(self.stop_file)
+                    if "servicio_calendario" in services:
+                        adapters["servicio_calendario"] = GoogleCalendarAdapter(
+                            cfg, self.transport, env.get(SECRETS["calendar"]), env=env, live=True, stop_file=stop)
+                    if "servicio_github" in services:
+                        adapters["servicio_github"] = GitHubIssuesAdapter(
+                            cfg, self.transport, env.get(SECRETS["github"]), env=env, live=True, stop_file=stop)
+                    if "servicio_telegram" in services:
+                        adapters["servicio_telegram"] = TelegramAdapter(
+                            cfg, self.transport, env=env, live=True, stop_file=stop)
+                    if "servicio_webhook" in services:
+                        adapters["servicio_webhook"] = WebhookAdapter(
+                            cfg, self.webhook_transport, env=env, live=True, stop_file=stop)
+                    ledger = Ledger(self.runtime, "live", cfg)
+                    results = []
+                    try:
+                        bridge = Bridge(cfg, source, ledger, adapters, env=env, live=True, stop_file=stop)
+                        for service in services:
+                            if self.blocked_reason(True):
+                                results.append(ledger.audit("blocked_kill_switch", service=service,
+                                                            reason="El puente está detenido."))
+                                break
+                            results.append(bridge.sync(service))
+                    finally:
+                        ledger.close()
+                    result = {"mode": mode, "results": results, "operations": []}
+                else:
+                    result = self._dry_run(cfg, source)
+        except Blocked as e:
+            event = {"mode": mode, "decision": e.decision, "reason": e.reason}
+            append_startup_audit(self.runtime, mode, e.decision, e.reason)
+            result = {"mode": mode, "results": [event], "operations": []}
+        except TransportError:
+            event = {"mode": mode, "decision": "blocked_source", "reason": "Error de comunicación."}
+            append_startup_audit(self.runtime, mode, event["decision"], event["reason"])
+            result = {"mode": mode, "results": [event], "operations": []}
+        result = self.redact(result)
+        self.last_result = result
+        return result
+
+    def _dry_run(self, cfg, source):
+        """Simula sobre una copia temporal del registro real; no consume revisiones."""
+        with tempfile.TemporaryDirectory(prefix="zapi-dry-") as tmp:
+            tmp = Path(tmp)
+            live_path = self.runtime / "ledger-live.sqlite3"
+            if live_path.exists():
+                src = sqlite3.connect(str(live_path), timeout=10)
+                dst = sqlite3.connect(str(tmp / "ledger-dry-run.sqlite3"), timeout=10)
+                try:
+                    src.backup(dst)
+                finally:
+                    dst.close()
+                    src.close()
+            ledger = Ledger(tmp, "dry-run", cfg)
+            try:
+                adapters = {s: DryRunAdapter(s, cfg) for s in cfg["services"]}
+                bridge = Bridge(cfg, source, ledger, adapters, env={}, live=False)
+                results = [bridge.sync(s) for s in cfg["services"]]
+                operations = [{"service": s, **op} for s, a in adapters.items() for op in a.operations]
+            finally:
+                ledger.close()
+            audit = tmp / "audit.jsonl"
+            if audit.exists():
+                for line in audit.read_text(encoding="utf-8").splitlines():
+                    event = json.loads(line)
+                    if event.get("decision") == "poll":
+                        continue
+                    self._append_event(event)
+        return {"mode": "dry-run", "results": results, "operations": operations}
+
+    def _append_event(self, event):
+        self.runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(self.runtime / "audit.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.write(fd, (json.dumps(self.redact(event), ensure_ascii=False) + "\n").encode("utf-8"))
+        finally:
+            os.close(fd)
+
+    def _baseline(self, cfg, source, env, live):
+        if not live:
+            deny("blocked_allowlist", "El punto de partida requiere modo real y el puente activado.")
+        ledger = Ledger(self.runtime, "live", cfg)
+        try:
+            bridge = Bridge(cfg, source, ledger, {}, env=env, live=True, stop_file=str(self.stop_file))
+            results = [bridge.baseline(s) for s in cfg["services"]]
+        finally:
+            ledger.close()
+        return {"mode": "live", "results": results, "operations": []}
+
+    def sample(self):
+        """Demostración completamente local, sin red y sin credenciales."""
+        cfg = self.normalize(sample_config())
+        cfg["services"] = list(SERVICES)
+        cfg = self.executable(cfg)
+        states = {}
+        class SampleSource:
+            def read(inner, service):
+                return copy.deepcopy(states.get(service))
+        output = []
+        with tempfile.TemporaryDirectory(prefix="zapi-sample-") as tmp:
+            ledger = Ledger(tmp, "dry-run", cfg)
+            try:
+                adapters = {s: DryRunAdapter(s, cfg) for s in SERVICES}
+                bridge = Bridge(cfg, SampleSource(), ledger, adapters, env={}, live=False)
+                for service in SERVICES:
+                    meta = ("2027-01-05T10:00:00-05:00/2027-01-05T11:00:00-05:00"
+                            if service == "servicio_calendario" else "demostracion")
+                    rec = json.dumps({"title": "Ejemplo ZAPI", "detail": "Simulación local sin conexión",
+                                      "meta": meta}, ensure_ascii=False, separators=(",", ":"))
+                    ob = dict(service=service, revision=1, request_id="ejemplo_1", objective="crear",
+                              record=rec, present=True, previous_revision=0, previous_record="(ausente)",
+                              action_applied="crear")
+                    states[service] = dict(service=service, present=True, record=rec, revision=1,
+                                           last_confirmed_request_id="ejemplo_1", outbox=ob)
+                # El límite global es 3 por minuto: usar un reloj simulado para mostrar los cuatro.
+                for index, service in enumerate(SERVICES):
+                    bridge.clock = lambda index=index: 1000 + index * 61
+                    event = bridge.sync(service)
+                    output.append({**event, "mode": "sample"})
+            finally:
+                ledger.close()
+        return {"mode": "sample", "results": output, "operations": []}
+
+    def detect_telegram(self):
+        with self.mutex:
+            cfg = self.load_config()
+            channel = cfg.get("telegram_channel")
+            if not isinstance(channel, str) or not re.fullmatch(r"@[A-Za-z][A-Za-z0-9_]{4,31}", channel):
+                deny("blocked_allowlist", "Guarda primero un canal de Telegram válido.")
+            token = self.read_local_env().get(SECRETS["telegram"])
+            if not token or not TOKEN_RE.fullmatch(token):
+                deny("blocked_credentials", "Guarda primero el token local de Telegram.")
+
+            def call(method, body):
+                try:
+                    out = self.transport.request("POST", f"https://api.telegram.org/bot{token}/{method}",
+                                                 headers={}, body=body)
+                except Exception:
+                    raise TransportError(None, "No se pudo verificar Telegram.") from None
+                if not isinstance(out, dict) or out.get("ok") is not True or not isinstance(out.get("result"), dict):
+                    deny("blocked_allowlist", "Telegram no confirmó el canal o el bot.")
+                return out["result"]
+
+            me = call("getMe", {})
+            chat = call("getChat", {"chat_id": channel})
+            if (me.get("is_bot") is not True or type(me.get("id")) is not int
+                    or str(me["id"]) != token.split(":", 1)[0]):
+                deny("blocked_allowlist", "Telegram no confirmó el bot.")
+            if (chat.get("type") != "channel" or type(chat.get("id")) is not int
+                    or str(chat.get("username", "")).lower() != channel[1:].lower()):
+                deny("blocked_allowlist", "Telegram no confirmó el canal público.")
+            cfg["telegram_chat_id"] = chat["id"]
+            cfg["telegram_bot_id"] = me["id"]
+            cfg["telegram_custom"] = True
+            return self.save_config(cfg)
+
+    # ---------- vigilancia ----------
+    def watch(self, live=False, interval=30, max_cycles=None, cancel=None, wait=None, log=None):
+        validate_interval(interval)
+        if max_cycles is not None and (type(max_cycles) is not int or max_cycles < 1):
+            deny("blocked_allowlist", "max-cycles debe ser un entero positivo.")
+        cancel = threading.Event() if cancel is None else cancel
+        wait = cancel.wait if wait is None else wait
+        log = (lambda message: None) if log is None else log
+        cycles = 0
+        results = []
+        while not cancel.is_set():
+            reason = self.blocked_reason(live)
+            if reason:
+                log("Vigilancia detenida: " + reason)
+                break
+            result = self.run_once(live=live)
+            cycles += 1
+            results.append(result)
+            # Conservar solo el último resultado para no acumular memoria.
+            results = results[-1:]
+            for event in result["results"]:
+                log(" | ".join(str(x) for x in (
+                    event.get("mode", result["mode"]), event.get("service") or "-",
+                    event.get("decision"), event.get("reason") or "") if x != ""))
+            if self.blocked_reason(live):
+                log("Vigilancia detenida: " + self.blocked_reason(live))
+                break
+            if max_cycles is not None and cycles >= max_cycles:
+                break
+            # Esperar en tramos cortos para detectar también una parada externa.
+            remaining = float(interval)
+            while remaining > 0 and not cancel.is_set():
+                step = min(1.0, remaining)
+                wait(step)
+                remaining -= step
+                if self.blocked_reason(live):
+                    break
+                # El selector de la interfaz puede cambiar el intervalo entre ciclos.
+            if cancel.is_set():
+                break
+            try:
+                if self.watch_thread is threading.current_thread():
+                    interval = validate_interval(self.load_config().get("watch_interval", interval))
+            except Blocked:
+                break
+        return {"cycles": cycles, "last": results[-1] if results else None}
+
+    def watching(self):
+        return self.watch_thread is not None and self.watch_thread.is_alive()
+
+    def start_watch(self, live=True, interval=None):
+        with self.mutex:
+            if self.watching():
+                deny("blocked_concurrent", "La vigilancia ya está activa.")
+            cfg = self.load_config()
+            interval = validate_interval(cfg.get("watch_interval", 30) if interval is None else interval)
+            reason = self.blocked_reason(live)
+            if reason:
+                deny("blocked_kill_switch", reason)
+            validate_config(self.executable(cfg))
+            env = self.read_local_env()
+            if not (env.get(READER_ENV) or env.get(SECRETS["hifas"])):
+                deny("blocked_credentials", "Falta el token de lectura del puente (hbr_...).")
+            load_agent_key(env)
+            self.watch_cancel = threading.Event()
+            self.watch_mode = "live" if live else "dry-run"
+
+            def worker():
+                try:
+                    self.watch(live=live, interval=interval, cancel=self.watch_cancel)
+                except Exception:
+                    append_startup_audit(self.runtime, self.watch_mode or "control",
+                                         "blocked_internal", "La vigilancia se detuvo por un error interno.")
+            self.watch_thread = threading.Thread(target=worker, name="zapi-watch", daemon=True)
+            self.watch_thread.start()
+
+    def stop_watch(self):
+        self.watch_cancel.set()
+
+    def set_interval(self, interval):
+        interval = validate_interval(interval)
+        with self.mutex:
+            cfg = self.load_config()
+            cfg["watch_interval"] = interval
+            atomic_write(self.config_path, json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
+
+    def events(self, limit=100):
+        path = self.runtime / "audit.jsonl"
+        if not path.exists():
+            return []
+        try:
+            with path.open("rb") as f:
+                f.seek(0, os.SEEK_END)
+                size = f.tell()
+                f.seek(max(0, size - 512 * 1024))
+                raw = f.read()
+            lines = raw.decode("utf-8", "replace").splitlines()
+        except OSError:
+            return []
+        out = []
+        for line in reversed(lines):
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(e, dict) or e.get("decision") in ("poll", "baseline_poll"):
+                continue
+            item = {k: e.get(k) for k in (
+                "at", "mode", "service", "action", "revision", "decision", "external_id", "reason")}
+            for k in ("proposed_by", "confirmed_by", "reason_code"):
+                if e.get(k) is not None:
+                    item[k] = e[k]
+            out.append(item)
+            if len(out) >= limit:
+                break
+
+        # Completar la operación y el ID externo de los eventos repetidos desde SQLite.
+        ledger_info = {}
+        dbpath = self.runtime / "ledger-live.sqlite3"
+        if dbpath.exists():
+            try:
+                db = sqlite3.connect(str(dbpath), timeout=5)
+                try:
+                    for service, revision, action, external in db.execute(
+                            "SELECT service, revision, action, external_id FROM entries"):
+                        ledger_info[(service, revision)] = (action, external)
+                finally:
+                    db.close()
+            except sqlite3.Error:
+                pass
+        for e in out:
+            if e["mode"] == "live" and (e["service"], e["revision"]) in ledger_info:
+                action, external = ledger_info[(e["service"], e["revision"])]
+                if not e["action"]:
+                    e["action"] = action
+                if not e["external_id"] and e["decision"] == "skipped_already_synced":
+                    e["external_id"] = external
+        return self.redact(out)
+
+    def status(self):
+        cfg = self.load_config()
+        env = self.read_local_env()
+        return self.redact({
+            "version": VERSION,
+            "config": cfg,
+            "saved": self.config_path.exists(),
+            "active": self.blocked_reason(True) is None,
+            "stopped": self.stop_file.exists(),
+            "watching": self.watching(),
+            "watch_mode": self.watch_mode if self.watching() else None,
+            "secrets": {name: {"configured": bool(env.get(key) or (name == "hifas" and env.get(READER_ENV)))}
+                        for name, key in SECRETS.items()},
+            "events": self.events(),
+            "last_result": self.last_result,
+        })
+
+    def close(self):
+        self.watch_cancel.set()
+        if self.watch_thread is not None and self.watch_thread is not threading.current_thread():
+            self.watch_thread.join(timeout=2)

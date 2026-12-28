@@ -1,0 +1,195 @@
+import os
+import time
+
+from .adapters import DryRunAdapter
+from .security import Blocked, deny, require_live, validate_config, validate_outbox, check_service
+from .transport import TransportError
+from .policy import PolicyBlocked, audit_actors, check_policy
+
+class Bridge:
+    def __init__(self, cfg, source, ledger, adapters, env=None, live=False, stop_file=None, clock=time.time):
+        self.cfg = validate_config(cfg)
+        self.source = source
+        self.ledger = ledger
+        self.adapters = adapters
+        self.env = os.environ if env is None else env
+        self.live = live
+        self.stop_file = stop_file
+        self.clock = clock
+        expected_mode = "live" if live else "dry-run"
+        if ledger.mode != expected_mode:
+            deny("blocked_kill_switch", "El registro local no corresponde al modo de ejecución.")
+        for service, adapter in adapters.items():
+            check_service(cfg, service)
+            if live and service == "servicio_telegram":
+                from .telegram import TelegramAdapter
+                if not isinstance(adapter, TelegramAdapter):
+                    deny("blocked_allowlist", "Adaptador de Telegram no válido.")
+                if adapter.cfg != cfg:
+                    deny("blocked_allowlist", "El adaptador de Telegram usa otra configuración.")
+                adapter.ledger = ledger
+            if not live and not isinstance(adapter, DryRunAdapter):
+                deny("blocked_kill_switch", "El modo de simulación solo admite adaptadores simulados.")
+            if live and isinstance(adapter, DryRunAdapter):
+                deny("blocked_kill_switch", "El modo real no admite adaptadores simulados.")
+
+    def sync(self, service):
+        revision = request_id = None
+        actors = {}
+        with self.ledger.lock():
+            self.ledger.audit("poll", service=service)
+            try:
+                check_service(self.cfg, service)
+                if self.stop_file and os.path.exists(self.stop_file):
+                    deny("blocked_kill_switch", "Existe el archivo local de parada de emergencia.")
+                if self.live:
+                    require_live(self.env, self.live, self.stop_file)
+
+                state = self.source.read(service)
+                if isinstance(state, dict) and isinstance(state.get("outbox"), dict):
+                    revision = state["outbox"].get("revision")
+                    request_id = state["outbox"].get("request_id")
+                actors = audit_actors(state)
+                checked = validate_outbox(self.cfg, service, state)
+                if checked is None:
+                    return self.ledger.audit("skipped_empty", service=service)
+
+                ob, record = checked["outbox"], checked["record"]
+                revision, request_id = ob["revision"], ob["request_id"]
+
+                if self.ledger.pending(service):
+                    deny("blocked_uncertain", "Hay una escritura anterior con resultado incierto; requiere revisión manual.")
+
+                existing = self.ledger.entry(service, revision, request_id)
+                if existing is not None:
+                    return self.ledger.audit("skipped_already_synced", service=service,
+                                             revision=revision, request_id=request_id, **actors)
+
+                resource = self.ledger.resource(service)
+                last = 0 if resource is None else resource["revision"]
+                if revision <= last:
+                    deny("blocked_replay", "La revisión ya fue sincronizada o es anterior.")
+                try:
+                    check_policy(self.cfg, service, state)
+                except PolicyBlocked:
+                    self.ledger.record_policy_block(service, revision, request_id)
+                    raise
+                recovered = False
+                if ob["previous_revision"] != last:
+                    if not self.ledger.only_policy_blocks(service, last, revision):
+                        deny("blocked_gap", "Faltan revisiones intermedias; no se sincroniza automáticamente.")
+                    recovered = True
+                if self.ledger.request_used(service, request_id):
+                    deny("blocked_replay", "request_id ya utilizado en este servicio.")
+
+                action = ob["action_applied"]
+                active = bool(resource is not None and resource["active"])
+                external_id = None if resource is None else resource["external_id"]
+                if recovered:
+                    # Las revisiones intermedias fueron bloqueadas localmente y nunca se ejecutaron.
+                    ob = dict(ob)
+                    ob["previous_revision"] = last
+                    action = ("actualizar" if active else "crear") if ob["present"] else "eliminar"
+                    ob["action_applied"] = action
+                    if ob["objective"] != "deshacer":
+                        ob["objective"] = action
+                    if service == "servicio_telegram" and active:
+                        message = self.ledger.telegram_message(service)
+                        if message is not None:
+                            title, _, detail = message["text"].partition("\n\n")
+                            import json
+                            ob["previous_record"] = json.dumps(
+                                {"title": title, "detail": detail, "meta": "anterior"},
+                                ensure_ascii=False, separators=(",", ":"))
+                    if action == "eliminar" and not active:
+                        # Ni el estado local ni el nuevo estado aprobado contienen un recurso.
+                        self.ledger.begin(ob, self.clock())
+                        self.ledger.finish(ob, external_id, False)
+                        return self.ledger.audit("applied", service=service, revision=revision,
+                                                 request_id=request_id, action=action, **actors)
+                if action == "crear" and active:
+                    deny("blocked_integrity", "Ya existe un recurso externo activo.")
+                if action in ("actualizar", "eliminar") and not active:
+                    deny("blocked_integrity", "No existe un recurso externo activo.")
+
+                self.ledger.check_rate(self.cfg, self.clock())
+                adapter = self.adapters.get(service)
+                if adapter is None:
+                    deny("blocked_allowlist", "No hay adaptador para el servicio.")
+
+                if self.live:
+                    require_live(self.env, self.live, self.stop_file)
+
+                self.ledger.begin(ob, self.clock())
+                try:
+                    if action == "crear":
+                        if ob["objective"] == "deshacer" and external_id:
+                            external_id = adapter.restore(external_id, record, ob)
+                        else:
+                            external_id = adapter.create(record, ob)
+                        active = True
+                    elif action == "actualizar":
+                        external_id = adapter.update(external_id, record, ob)
+                        active = True
+                    elif action == "eliminar":
+                        adapter.delete(external_id, ob)
+                        active = False
+                    else:
+                        deny("blocked_integrity", "Acción no permitida.")
+                except (Blocked, TransportError) as e:
+                    # La entrada permanece pendiente: no se reintenta automáticamente
+                    # porque el servicio externo pudo haber aplicado el cambio.
+                    if isinstance(e, Blocked):
+                        raise
+                    deny("blocked_uncertain", f"Falló la escritura externa; resultado incierto. {str(e)}")
+
+                self.ledger.finish(ob, external_id, active)
+                return self.ledger.audit("applied", service=service, revision=revision,
+                                         request_id=request_id, action=action,
+                                         external_id=None if external_id is None else str(external_id), **actors)
+            except PolicyBlocked as e:
+                return self.ledger.audit(e.decision, service=service, revision=revision,
+                                         request_id=request_id, reason=e.reason,
+                                         reason_code=e.code, **actors)
+            except Blocked as e:
+                return self.ledger.audit(e.decision, service=service, revision=revision,
+                                         request_id=request_id, reason=e.reason, **actors)
+            except TransportError as e:
+                return self.ledger.audit("blocked_source", service=service, revision=revision,
+                                         request_id=request_id, reason=str(e), **actors)
+
+    def baseline(self, service):
+        """Registra explícitamente un estado vacío como punto de partida, sin escribir fuera."""
+        with self.ledger.lock():
+            self.ledger.audit("baseline_poll", service=service)
+            try:
+                check_service(self.cfg, service)
+                if self.stop_file and os.path.exists(self.stop_file):
+                    deny("blocked_kill_switch", "Existe el archivo local de parada de emergencia.")
+                if self.live:
+                    require_live(self.env, self.live, self.stop_file)
+                state = self.source.read(service)
+                checked = validate_outbox(self.cfg, service, state)
+                if checked is None:
+                    return self.ledger.audit("skipped_empty", service=service)
+                ob = checked["outbox"]
+                if ob["present"] or ob["action_applied"] != "eliminar":
+                    deny("blocked_integrity", "El punto de partida requiere que el registro actual esté eliminado.")
+                existing = self.ledger.db.execute(
+                    "SELECT 1 FROM entries WHERE service=? LIMIT 1", (service,)).fetchone()
+                if self.ledger.resource(service) is not None or existing is not None:
+                    deny("blocked_replay", "El servicio ya tiene un registro local; no se cambia su punto de partida.")
+                with self.ledger.db:
+                    self.ledger.db.execute(
+                        "INSERT INTO entries(service,revision,request_id,status,action,created) VALUES(?,?,?,?,?,?)",
+                        (service, ob["revision"], ob["request_id"], "baseline", "baseline", self.clock()))
+                    self.ledger.db.execute(
+                        "INSERT INTO resources(service,external_id,active,revision) VALUES(?,?,?,?)",
+                        (service, None, 0, ob["revision"]))
+                return self.ledger.audit("baseline_recorded", service=service,
+                                         revision=ob["revision"], request_id=ob["request_id"],
+                                         **audit_actors(state))
+            except Blocked as e:
+                return self.ledger.audit(e.decision, service=service, reason=e.reason)
+            except TransportError as e:
+                return self.ledger.audit("blocked_source", service=service, reason=str(e))

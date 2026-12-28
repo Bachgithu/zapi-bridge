@@ -1,0 +1,17 @@
+{
+  "agent_id": "ag_1111111111111111",
+  "place_id": "pl_11111111111111",
+  "tool_id": "ht_11111111111111",
+  "tool_version": 1,
+  "definition_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+  "services": [
+    "servicio_calendario",
+    "servicio_github"
+  ],
+  "calendar_id": "hifas-demo-placeholder@group.calendar.google.com",
+  "github_repo": "example-owner/hifas-hel-demo",
+  "dedicated_test_repo": true,
+  "max_writes_per_minute": 3,
+  "max_writes_per_hour": 10,
+  "organization_id": "org_11111111111111"
+}

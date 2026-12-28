@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="__ZAPI_CSRF__">
+<title>ZAPI Bridge 0.2.0</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <div class="logo" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 5h12L6 19h12" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+    <div><div class="brandline"><h1>ZAPI Bridge</h1><span class="badge">LOCAL</span><span class="badge" id="version">v0.2.0</span></div><p data-i18n="tagline">Tus agentes actúan. Tus claves se quedan contigo.</p></div>
+  </div>
+  <div class="top-actions">
+    <span id="status-pill" class="pill">PAUSADO</span>
+    <span id="watch-pill" class="pill">WATCH OFF</span>
+    <div class="lang" role="group" aria-label="Idioma / Language">
+      <button type="button" data-lang="es" class="selected">ES</button>
+      <button type="button" data-lang="en">EN</button>
+    </div>
+    <button type="button" id="kill" class="kill"></button>
+  </div>
+</header>
+
+<main>
+  <nav class="tabs" role="tablist">
+    <button type="button" role="tab" data-tab="hifas"><span>01</span><b data-i18n="tabHifas"></b></button>
+    <button type="button" role="tab" data-tab="services"><span>02</span><b data-i18n="tabServices"></b></button>
+    <button type="button" role="tab" data-tab="control"><span>03</span><b data-i18n="tabControl"></b></button>
+  </nav>
+  <div id="notice" class="notice hidden" role="status" aria-live="polite"></div>
+
+  <section id="tab-hifas" class="tab hidden">
+    <div class="section-head"><div><h2 data-i18n="hifasTitle"></h2><p data-i18n="hifasDesc"></p></div></div>
+    <div class="hifas-grid">
+      <div class="panel">
+        <div class="fields two">
+          <label><span>Org ID</span><input id="organization_id" placeholder="org_..." autocomplete="off" spellcheck="false"></label>
+          <label><span>Place ID</span><input id="place_id" placeholder="pl_..." autocomplete="off" spellcheck="false"></label>
+          <label><span>Tool ID</span><input id="tool_id" placeholder="ht_..." autocomplete="off" spellcheck="false"></label>
+          <label><span data-i18n="toolVersion"></span><input id="tool_version" type="number" min="1"></label>
+          <label class="full"><span>definition_hash</span><input id="definition_hash" class="mono" autocomplete="off" spellcheck="false"></label>
+          <label class="full"><span data-i18n="agentId"></span><input id="agent_id" placeholder="ag_..." autocomplete="off" spellcheck="false"></label>
+          <label><span data-i18n="allowedAgents"></span><input id="allowed_agents" autocomplete="off" spellcheck="false"></label>
+          <label><span data-i18n="allowedOrgs"></span><input id="allowed_organizations" autocomplete="off" spellcheck="false"></label>
+        </div>
+        <div class="divider"></div>
+        <div id="hifas-secret"></div>
+        <p class="hint" data-i18n="hifasKeyHint"></p>
+      </div>
+      <div class="panel import-panel">
+        <h3 data-i18n="importTitle"></h3>
+        <p class="hint" data-i18n="importDesc"></p>
+        <textarea id="import-json" spellcheck="false" placeholder='{"organization_id": "org_...", ...}'></textarea>
+        <div class="row wrap">
+          <label class="button secondary filebutton"><span data-i18n="loadFile"></span><input type="file" id="import-file" accept=".json,application/json"></label>
+          <button type="button" class="secondary" id="load-example" data-i18n="loadExample"></button>
+          <button type="button" class="primary" id="import-btn" data-i18n="importBtn"></button>
+        </div>
+        <div class="divider"></div>
+        <button type="button" class="link" id="export-btn" data-i18n="exportBtn"></button>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-services" class="tab hidden">
+    <div class="section-head compact"><div><h2 data-i18n="servicesTitle"></h2><p data-i18n="servicesDesc"></p></div>
+      <div class="privacy"><span class="dot"></span><span data-i18n="privacy"></span></div>
+    </div>
+    <div id="service-grid" class="service-grid"></div>
+  </section>
+
+  <section id="tab-control" class="tab hidden">
+    <div class="section-head compact"><div><h2 data-i18n="controlTitle"></h2><p data-i18n="controlDesc"></p></div>
+      <div class="limits"><span>3 <span data-i18n="perMin"></span></span><span>10 <span data-i18n="perHour"></span></span></div>
+    </div>
+    <div class="control-grid">
+      <div class="panel watch-panel">
+        <div class="watch-title"><div><h3 data-i18n="watchTitle"></h3><p class="hint" data-i18n="watchDesc"></p></div>
+          <label class="switch"><input type="checkbox" id="watch-toggle"><span></span></label>
+        </div>
+        <div class="row">
+          <label class="grow"><span data-i18n="interval"></span>
+            <select id="interval">
+              <option value="10">10 s</option><option value="15">15 s</option><option value="30">30 s</option>
+              <option value="60">60 s</option><option value="120">120 s</option><option value="300">300 s</option>
+            </select>
+          </label>
+          <label class="grow"><span data-i18n="watchMode"></span>
+            <select id="watch-mode"><option value="dry-run" data-i18n="simulation"></option><option value="live" data-i18n="liveMode"></option></select>
+          </label>
+        </div>
+      </div>
+      <div class="panel actions-panel">
+        <h3 data-i18n="manualTitle"></h3>
+        <p class="hint" data-i18n="manualDesc"></p>
+        <div class="row wrap">
+          <button type="button" id="dry-run" class="primary" data-i18n="dryRun"></button>
+          <button type="button" id="run-live" class="secondary" data-i18n="runLive"></button>
+        </div>
+        <div class="row wrap minor">
+          <button type="button" id="sample" class="link" data-i18n="sample"></button>
+          <button type="button" id="baseline" class="link" data-i18n="baseline"></button>
+        </div>
+      </div>
+    </div>
+    <div id="result" class="result hidden"></div>
+    <div class="panel audit-panel">
+      <div class="audit-head"><div class="row"><h3 data-i18n="auditTitle"></h3><span class="live-indicator"><span class="dot"></span><span data-i18n="liveUpdates"></span></span></div>
+        <select id="audit-filter" aria-label="Filtro">
+          <option value="all" data-i18n="allServices"></option>
+          <option value="servicio_github">GitHub</option>
+          <option value="servicio_calendario">Google Calendar</option>
+          <option value="servicio_telegram">Telegram</option>
+          <option value="servicio_webhook">Webhook</option>
+        </select>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr>
+          <th data-i18n="time"></th><th data-i18n="service"></th><th data-i18n="operation"></th>
+          <th data-i18n="revision"></th><th data-i18n="status"></th><th data-i18n="externalId"></th><th data-i18n="mode"></th>
+        </tr></thead>
+        <tbody id="audit-body"></tbody>
+      </table></div>
+    </div>
+  </section>
+
+  <footer id="savebar" class="savebar">
+    <span id="save-hint" data-i18n="saveHint"></span>
+    <button type="button" id="save-config" class="primary" data-i18n="saveConfig"></button>
+  </footer>
+</main>
+</body>
+</html>

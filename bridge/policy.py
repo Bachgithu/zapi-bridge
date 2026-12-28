@@ -1,0 +1,97 @@
+import re
+
+from .security import SERVICES, Blocked, deny
+
+AGENT_RE = re.compile(r"ag_[a-f0-9]{16}")
+POLICY_KEYS = {"allowed_agents", "require_dual_approval", "approver_agents"}
+
+class PolicyBlocked(Blocked):
+    def __init__(self, decision, reason, code):
+        super().__init__(decision, reason)
+        self.code = code
+
+def valid_agent(value):
+    return isinstance(value, str) and AGENT_RE.fullmatch(value) is not None
+
+def validate_policies(policies):
+    if not isinstance(policies, dict):
+        deny("blocked_allowlist", "service_policies debe ser un objeto por servicio.")
+    for service, policy in policies.items():
+        if service not in SERVICES or not isinstance(policy, dict):
+            deny("blocked_allowlist", "Política de servicio no válida.")
+        unknown = set(policy) - POLICY_KEYS
+        if unknown:
+            deny("blocked_allowlist", "Campos de política no permitidos: " +
+                 ", ".join(sorted(str(k)[:60] for k in unknown)))
+        for key in ("allowed_agents", "approver_agents"):
+            values = policy.get(key, [])
+            if (not isinstance(values, list) or len(values) > 50
+                    or any(not valid_agent(v) for v in values)):
+                deny("blocked_allowlist", f"Lista no válida: {service}.{key}; usa identificadores ag_...")
+        if type(policy.get("require_dual_approval", False)) is not bool:
+            deny("blocked_allowlist", f"{service}.require_dual_approval debe ser verdadero o falso.")
+    return policies
+
+def normalize_policies(policies):
+    validate_policies(policies)
+    return {
+        service: {
+            "allowed_agents": list(dict.fromkeys(policy.get("allowed_agents", []))),
+            "require_dual_approval": policy.get("require_dual_approval", False),
+            "approver_agents": list(dict.fromkeys(policy.get("approver_agents", []))),
+        }
+        for service, policy in policies.items()
+    }
+
+class ApprovedState(dict):
+    """Estado leído de hifas con la procedencia autenticada por el servidor."""
+    approval = None
+
+def attach_approval(value, metadata):
+    if not isinstance(value, dict):
+        return value
+    out = ApprovedState(value)
+    out.approval = {
+        "proposed_by": metadata.get("proposed_by"),
+        "confirmed_by": metadata.get("confirmed_by"),
+    }
+    return out
+
+def approval_data(state):
+    if isinstance(state, ApprovedState):
+        return dict(state.approval or {})
+    if isinstance(state, dict):
+        # Fuentes locales o adaptadores de prueba.
+        return {k: state[k] for k in ("proposed_by", "confirmed_by") if k in state}
+    return {}
+
+def audit_actors(state):
+    data = approval_data(state)
+    return {k: data[k] for k in ("proposed_by", "confirmed_by") if valid_agent(data.get(k))}
+
+def check_policy(cfg, service, state):
+    policies = cfg.get("service_policies", {})
+    validate_policies(policies)
+    policy = policies.get(service, {})
+    data = approval_data(state)
+    proposed, confirmed = data.get("proposed_by"), data.get("confirmed_by")
+    allowed = policy.get("allowed_agents", [])
+    if allowed:
+        initiator = confirmed if proposed is None or proposed == "" else proposed
+        if not valid_agent(initiator) or initiator not in allowed:
+            raise PolicyBlocked(
+                "blocked_agent_not_allowed",
+                "agent_not_allowed: El agente que inició la orden no está en la lista de agentes permitidos de este servicio.",
+                "agent_not_allowed")
+    if policy.get("require_dual_approval", False):
+        if not valid_agent(proposed) or not valid_agent(confirmed) or proposed == confirmed:
+            raise PolicyBlocked(
+                "blocked_dual_approval",
+                "dual_approval_required: Requiere aprobación de un segundo agente.",
+                "dual_approval_required")
+        approvers = policy.get("approver_agents", [])
+        if approvers and confirmed not in approvers:
+            raise PolicyBlocked(
+                "blocked_approver_not_allowed",
+                "approver_not_allowed: El agente que confirmó la orden no está en la lista de agentes aprobadores de este servicio.",
+                "approver_not_allowed")
