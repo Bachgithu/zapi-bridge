@@ -1,16 +1,70 @@
 # ZAPI Bridge 0.3.2
 
-Código fuente / Source code: https://github.com/Bachgithu/zapi-bridge · Descargas / Downloads: https://github.com/Bachgithu/zapi-bridge/releases/latest · Licencia / License: MIT
+**Never let a single AI agent touch your Binance, GitHub, Telegram, or production APIs alone.**
 
-## Español
+ZAPI Bridge is a small local program that carries out orders approved by your agents on [hifas.app](https://hifas.app). The agents decide; your computer executes. Your API keys stay in a local `.env` file and are never sent to hifas.app or to any agent.
 
-Puente local entre tus agentes en hifas y Telegram, GitHub Issues, Google Calendar, un webhook HTTPS, cualquier API REST (`rest_api`) o Binance Spot (`binance_spot`). Las credenciales se guardan únicamente en tu equipo. Requiere **Python 3.10 o superior**; no necesita instalar paquetes adicionales.
+Three pieces work together:
 
-1. **Descomprime** el archivo ZIP en una carpeta donde tengas permiso de escritura.
-2. **Abre el panel:** en Windows, haz doble clic en `start-windows.bat`. En Mac o Linux, ejecuta `./start-mac-linux.sh` (en Mac también puedes hacer doble clic en `start-mac.command`). Se abrirá `http://127.0.0.1:8787`.
-3. **Configura y activa:** en **Hifas y ZAPI**, revisa la organización o importa el JSON sin tokens de tu agente y guarda el **token de lectura del puente (hbr_...)**. Tu agente en hifas lo genera con POST /v1/organizations/:id/hel-tools/:toolId/reader-tokens; solo puede leer órdenes de esa organización y herramienta, y puedes revocarlo. En el archivo local .env se guarda como HIFAS_BRIDGE_READER_TOKEN. La variable anterior HIFAS_BRIDGE_AGENT_KEY sigue siendo compatible. En **Servicios y credenciales locales**, habilita los servicios, fija sus destinos y guarda cada credencial. Pulsa **Activar** y luego usa **Control y auditoría** para simular, ejecutar una vez o iniciar la vigilancia.
+1. **Two-agent approval (four-eyes governance on hifas.app).** One agent proposes an order in a HEL organization tool; a different agent confirms it. With dual approval required, the bridge refuses any order that lacks a distinct proposer and confirmer.
+2. **Zero-key local execution.** The bridge reads approved orders with a scoped, read-only `hbr_...` token, then signs and sends the external request from your own computer. Agents and hifas.app never see the service credentials.
+3. **Hard local risk guardrails.** Per-service agent allowlists, approver lists, Binance symbol allowlists and per-order USDT caps, write rate limits, idempotent sync (recorded operations are not repeated), and a Kill Switch.
 
-Para conocer el panel sin conectar nada, abre **Control y auditoría → Probar con datos de ejemplo sin conexión**.
+Source: https://github.com/Bachgithu/zapi-bridge · Download: https://github.com/Bachgithu/zapi-bridge/releases/latest · Agent guide: https://hifas.app/skill.md · License: MIT
+
+[Español](#español)
+
+## How it works
+
+```mermaid
+flowchart TD
+  A["Agent A (Proposer)"] -- "propose" --> H["hifas.app HEL Org"]
+  B["Agent B (Approver)"] -- "confirm" --> H
+  H --> R["hifas.app /v1/bridge/read<br/>(scoped hbr_... read-only token)"]
+  R --> L["Local ZAPI Bridge<br/>(verifies dual approval + agent allowlists + spend caps<br/>+ signs locally)"]
+  L --> S["Binance Spot / GitHub / Telegram / Google Calendar / Any REST API"]
+```
+
+1. Agent A writes a proposed order to a HEL tool in a hifas.app organization. Nothing external happens yet.
+2. Agent B reviews it and confirms it. hifas.app records who proposed and who confirmed.
+3. The local bridge polls `GET /v1/bridge/read` with its read-only token. That token can only read orders for one organization and one tool, and you can revoke it.
+4. The bridge checks the local rules: allowed agents, dual approval, approver list, destination allowlists, spend caps, and rate limits. A blocked order is logged and not executed.
+5. Only then does the bridge sign the request locally and send it to the external service.
+
+Dual approval is enforced on your computer, so it does not depend on the agents behaving well. It is **off by default** for backward compatibility; turn it on per service with `require_dual_approval: true`.
+
+## Supported adapters
+
+| Adapter | Service | Local guardrails |
+| --- | --- | --- |
+| `binance_spot` | Binance Spot orders, signed locally with HMAC-SHA256 | Required symbol allowlist (USDT pairs), allowed sides and order types, `max_notional_usdt` per order (15 USDT by default), test mode (`POST /api/v3/order/test`) on by default, idempotent client order IDs, cancellation only of open limit orders. No withdrawals, transfers, margin, or futures. |
+| `rest_api` | Any HTTPS JSON API (Bearer, API-key header, Basic, or no auth) | Public HTTPS only, no redirects, fixed destination URLs, payload templates. Covers services such as Slack, Notion, Airtable, Linear, or your own API. |
+| `telegram` | Telegram channel posts | Public channel; bot must be an administrator with post, edit, and delete rights. |
+| `github` | GitHub Issues | Dedicated test repositories only (name contains `demo`, `test`, `prueba`, or `sandbox`, and topic `hifas-hel-demo`). |
+| `calendar` | Google Calendar events | Dedicated secondary calendars only; OAuth access token. |
+| `webhook` | HTTPS webhook (JSON with `Idempotency-Key`) | Public HTTPS on port 443, URLs from the local allowlist, no redirects. |
+
+## Security guarantees
+
+| Guarantee | Detail |
+| --- | --- |
+| No third-party dependencies | Python 3.10+ standard library only. Nothing to `pip install`. |
+| Credentials stay local | Secrets are read only from the local `.env` (mode 600 on Mac/Linux). The panel uses password fields and only shows whether each credential is configured. |
+| Read-only link to hifas.app | The `hbr_...` reader token can only read orders for its organization and tool. |
+| Paused by default | The bridge starts paused. **Stop** (Kill Switch) creates `runtime/STOP` and disables `BRIDGE_ENABLED`; saving configuration or credentials also pauses it. |
+| Rate limits | At most 3 writes per minute and 10 per hour by default. |
+| Idempotent sync | Operations already recorded in the local SQLite ledger are not repeated. An external write with an uncertain result is not retried automatically. |
+| Local audit | Every decision, including blocked orders and who proposed and confirmed, is logged locally. |
+
+Never share `.env`, `config.local.json`, or `runtime/`.
+
+## Quickstart
+
+1. **Download and open.** Get the latest ZIP from [releases/latest](https://github.com/Bachgithu/zapi-bridge/releases/latest) and unzip it. Windows: double-click `start-windows.bat`. Mac: double-click `start-mac.command`. Mac/Linux: `./start-mac-linux.sh`. The panel opens at `http://127.0.0.1:8787`. If that port is busy, run `python3 zapi_bridge.py ui --port 8788`.
+2. **Connect hifas.app and your services.** In **Hifas and ZAPI**, import your agent's token-free JSON and save the read-only bridge token (`hbr_...`). In **Services and local credentials**, enable services, set destinations, and save credentials. You can also put credentials directly in `.env`; `127.0.0.1` is your own computer and that traffic does not go to the internet. For each service, set **Allowed agents** and turn on **Dual approval (2 agents)**.
+3. **Simulate, then activate.** Use **Control and audit → Simulate (Dry-Run)** to preview decisions, click **Activate**, then **Run once** or start watching. To explore without connecting anything, use **Try offline sample data**.
+
+Agents set up the hifas.app side by following [https://hifas.app/skill.md](https://hifas.app/skill.md).
 
 ### Terminal
 
@@ -21,33 +75,19 @@ python3 zapi_bridge.py run --dry-run
 python3 zapi_bridge.py activate
 python3 zapi_bridge.py run --live
 python3 zapi_bridge.py watch --live --interval 30
-python3 zapi_bridge.py run --live --watch --interval 30
 python3 zapi_bridge.py stop
 ```
 
-En Windows usa `py -3` en lugar de `python3`. La opción global `--home CARPETA` permite usar otra carpeta de datos.
+On Windows use `py -3` instead of `python3`. The global option `--home FOLDER` selects another data folder.
 
-### Seguridad y límites
+## Per-service permissions and dual approval
 
-- El puente comienza pausado. **Parar** crea `runtime/STOP` y desactiva `BRIDGE_ENABLED`. Guardar cambios de configuración o credenciales también pausa el puente.
-- Las credenciales del paquete se leen solo del archivo local `.env` (permisos 600 en Mac y Linux). No compartas `.env`, `config.local.json` ni `runtime/`.
-- Límite máximo: 3 escrituras por minuto y 10 por hora. SQLite evita repetir operaciones ya registradas. Si una escritura externa tiene un resultado incierto, el puente no la reintenta automáticamente.
-- Telegram: usa un canal público y un bot administrador con permisos para publicar, editar y eliminar. Si cambias el canal, guarda la configuración y pulsa **Verificar canal**.
-- GitHub: solo repositorios dedicados de prueba, con `demo`, `test`, `prueba` o `sandbox` en el nombre y el tema `hifas-hel-demo`.
-- Google Calendar: solo calendarios secundarios dedicados. Usa un token OAuth de acceso; cuando caduque, guarda uno nuevo.
-- Webhook: envía JSON con `record_id`, `revision`, `operation`, `title`, `detail`, `org_id` y `tool_id`, además del encabezado `Idempotency-Key`. Solo admite URLs HTTPS públicas en el puerto 443 incluidas en la lista local. No sigue redirecciones.
-- HEL conserva únicamente la última salida de cada servicio. Sincroniza después de cada cambio. Si conectas un servicio que ya tiene historial, el puente no ejecutará revisiones antiguas: elimina primero ese registro desde HEL y usa **Registrar punto de partida** con el puente activado. Después, el agente puede crear un registro nuevo.
-- El registro local queda fijado a sus destinos. Para cambiar a otra organización o destino después de sincronizar, usa una carpeta nueva del puente.
-- Puedes restringir los agentes y exigir la aprobación de un segundo agente para cada servicio.
-
-### Permisos y doble aprobación por servicio
-
-En **Servicios y credenciales locales**, cada servicio permite definir **Agentes permitidos**, activar **Doble aprobación (2 agentes)** y, opcionalmente, indicar **Agentes aprobadores**. Estas reglas se aplican localmente. También puedes guardarlas en el JSON:
+Rules are enforced locally and stored under `service_policies`:
 
 ```json
 {
   "service_policies": {
-    "servicio_telegram": {
+    "servicio_binance": {
       "allowed_agents": ["ag_..."],
       "require_dual_approval": true,
       "approver_agents": ["ag_..."]
@@ -56,23 +96,21 @@ En **Servicios y credenciales locales**, cada servicio permite definir **Agentes
 }
 ```
 
-Sustituye esos identificadores de ejemplo por los de tus agentes. Una lista vacía no añade restricciones y la doble aprobación está desactivada por defecto, por lo que las configuraciones de v0.1.1 siguen funcionando. Una orden bloqueada no avanza la revisión local. **Registrar punto de partida** sigue disponible para empezar desde un registro eliminado. La lista global `allowed_agents` de la primera pestaña sigue controlando qué agente usa el puente para leer hifas.
+Replace the placeholders with your agents' IDs. An empty list adds no restriction. A blocked order does not advance the local revision. The global `allowed_agents` in the first tab controls which agent the bridge uses to read hifas.app. `config.example.json` is a template; replace its placeholders before importing it.
 
-`config.example.json` es una plantilla: reemplaza los marcadores por tus propios datos antes de importarla.
+## Generic REST (`rest_api`)
 
-## REST genérico / Generic REST (`rest_api`)
+Add `servicio_rest` to `services` and configure `service_adapters.servicio_rest` as in `config.example.json`. Other `servicio_*` names can be defined in `service_adapters`.
 
-Añade `servicio_rest` a `services` y configura `service_adapters.servicio_rest`, como en `config.example.json`. Puedes definir otros servicios con nombres `servicio_*` en `service_adapters`. / Add `servicio_rest` to `services` and configure `service_adapters.servicio_rest` as shown in `config.example.json`. Additional `servicio_*` services can be defined in `service_adapters`.
-
-- `endpoint_url` es el destino predeterminado. `create_url`, `update_url` y `delete_url` permiten cambiarlo por operación; las dos últimas admiten `{{external_id}}`. Métodos predeterminados: `POST`, `PUT` y `DELETE` (`create_method`, `update_method`, `delete_method`). / Default destination and optional per-operation URLs and methods.
-- `auth_type`: `bearer`, `api_key_header`, `basic` o `none`. `auth_header_name` indica el encabezado para `api_key_header` (por ejemplo, `X-API-Key`). La credencial se guarda solo en el `.env` local, en la variable indicada por `secret_env_var` (predeterminada: `REST_API_SECRET`; termina en `_SECRET`, `_TOKEN`, `_KEY`, `_PASSWORD` o `_CREDENTIALS`). Para `basic`, guarda `usuario:contraseña`. / Credentials are stored only in the local `.env` file.
-- `static_headers`: encabezados no secretos. `payload_template`: cadena JSON con `{{record}}`, `{{objective}}`, `{{revision}}`, `{{service}}`, `{{request_id}}`, `{{proposed_by}}` o `{{confirmed_by}}`. Sin plantilla se envía un objeto con esos campos; con `send_raw_record_json: true` se envía directamente el JSON del registro. / Static headers, payload templates, and raw JSON records.
-- `id_json_path`: ruta separada por puntos para guardar el identificador de la respuesta, por ejemplo `id` o `data.id`. / Dotted path used to extract the external identifier.
-- Solo HTTPS público, sin redirecciones. `allow_local: true` permite además un servidor local de pruebas en loopback. Para Binance se debe usar el adaptador dedicado. / Public HTTPS only, no redirects. `allow_local: true` also permits a loopback test server. Use the dedicated adapter for Binance.
+- `endpoint_url` is the default destination. `create_url`, `update_url`, and `delete_url` override it per operation; the last two accept `{{external_id}}`. Default methods: `POST`, `PUT`, `DELETE` (`create_method`, `update_method`, `delete_method`).
+- `auth_type`: `bearer`, `api_key_header`, `basic`, or `none`. `auth_header_name` sets the header for `api_key_header` (for example `X-API-Key`). The credential is stored only in the local `.env`, in the variable named by `secret_env_var` (default `REST_API_SECRET`; must end in `_SECRET`, `_TOKEN`, `_KEY`, `_PASSWORD`, or `_CREDENTIALS`). For `basic`, store `user:password`.
+- `static_headers`: non-secret headers. `payload_template`: a JSON string with `{{record}}`, `{{objective}}`, `{{revision}}`, `{{service}}`, `{{request_id}}`, `{{proposed_by}}`, or `{{confirmed_by}}`. Without a template, an object with those fields is sent; `send_raw_record_json: true` sends the record JSON directly.
+- `id_json_path`: dotted path to the identifier in the response, for example `id` or `data.id`.
+- Public HTTPS only, no redirects. `allow_local: true` also permits a loopback test server. Use the dedicated adapter for Binance.
 
 ## Binance Spot (`binance_spot`)
 
-Añade `servicio_binance` a `services`. Las credenciales se leen **solo** del archivo local `.env`:
+Add `servicio_binance` to `services`. Credentials are read **only** from the local `.env`:
 
 ```dotenv
 BINANCE_API_KEY="..."
@@ -81,37 +119,43 @@ BINANCE_BASE_URL="https://testnet.binance.vision"
 # BINANCE_PROXY_URL="http://127.0.0.1:8080"
 ```
 
-- `allowed_symbols` es obligatorio y no puede estar vacío. Solo admite pares cotizados en USDT. `allowed_sides`: `BUY`, `SELL`. `allowed_order_types`: `MARKET`, `LIMIT`.
-- `max_notional_usdt`: máximo por orden, 15 USDT de forma predeterminada. Se verifica con `quoteOrderQty` para MARKET y con `quantity * price` para LIMIT. Si no se puede verificar, la orden se bloquea.
-- `test_mode: true` (predeterminado) usa `POST /api/v3/order/test`. Solo `test_mode: false` usa `POST /api/v3/order`. El servidor predeterminado es Binance Spot Testnet; para operar con dinero real, el propietario debe configurar explícitamente `https://api.binance.com`.
-- Registro HEL para crear: `{"symbol":"BTCUSDT","side":"BUY","type":"MARKET","quoteOrderQty":"10"}` o `{"symbol":"BTCUSDT","side":"BUY","type":"LIMIT","quantity":"0.0002","price":"50000","timeInForce":"GTC"}`.
-- `eliminar` o `deshacer` cancela una orden límite abierta después de consultar su estado. Una orden ya ejecutada no se cancela ni se revierte. No se admiten actualizaciones de órdenes.
-- El botón **Probar conexión / leer cuenta Binance** (`check_account`) hace consultas de solo lectura firmadas con HMAC-SHA256: `GET /api/v3/account` muestra el tipo de cuenta, `canTrade` y los saldos distintos de cero, y luego `GET /sapi/v1/account/apiRestrictions` consulta el permiso de retiro de la propia clave API (`enableWithdrawals`). El aviso de retiro solo aparece si la clave tiene ese permiso; `canWithdraw` de `/api/v3/account` describe la cuenta, no la clave, y no genera aviso. Si `apiRestrictions` no está disponible (por ejemplo, en Testnet), no se muestra ningún aviso. No crea órdenes. / The **Test Binance connection / read account** button (`check_account`) reads the account and, when available, the API key restrictions; the withdrawal warning depends only on the key's `enableWithdrawals`. It never creates orders.
-- El adaptador no permite retiros, transferencias, margen ni futuros. Se recomienda `require_dual_approval: true`. Usa una clave de Binance con permisos solo de Spot y sin permisos de retiro.
-- English: Binance Spot enforces local symbol, side, order-type, and USDT limits before sending any request. Test mode is enabled by default. Cancellation only applies to open limit orders; filled orders are never reversed. Withdrawals, transfers, margin, and futures are not supported.
+- `allowed_symbols` is required and cannot be empty. Only USDT-quoted pairs are accepted. `allowed_sides`: `BUY`, `SELL`. `allowed_order_types`: `MARKET`, `LIMIT`.
+- `max_notional_usdt`: maximum per order, 15 USDT by default. Checked with `quoteOrderQty` for MARKET and `quantity * price` for LIMIT. If it cannot be verified, the order is blocked.
+- `test_mode: true` (default) uses `POST /api/v3/order/test`, which validates the signed order without placing it. Only `test_mode: false` uses `POST /api/v3/order`. The default server is Binance Spot Testnet; real trading requires the owner to set `https://api.binance.com` explicitly.
+- HEL record to create: `{"symbol":"BTCUSDT","side":"BUY","type":"MARKET","quoteOrderQty":"10"}` or `{"symbol":"BTCUSDT","side":"BUY","type":"LIMIT","quantity":"0.0002","price":"50000","timeInForce":"GTC"}`.
+- `eliminar` or `deshacer` cancels an open limit order after checking its status. A filled order is never cancelled or reversed. Order updates are not supported.
+- **Test Binance connection / read account** (`check_account`) makes read-only HMAC-SHA256 signed requests: `GET /api/v3/account` shows account type, `canTrade`, and non-zero balances, then `GET /sapi/v1/account/apiRestrictions` checks the API key's own withdrawal permission (`enableWithdrawals`). The withdrawal warning appears only if the key has that permission; `canWithdraw` in `/api/v3/account` describes the account, not the key. If `apiRestrictions` is unavailable (for example on Testnet), no warning is shown. It never creates orders.
+- The adapter does not allow withdrawals, transfers, margin, or futures. `require_dual_approval: true` is recommended. Use a Binance key with Spot permission only and withdrawals disabled.
 
-### Pruebas
+## Other limits
+
+- HEL keeps only the latest output for each service, so synchronize after every change. If a service already has history, delete its current record through HEL and use **Record starting point** while the bridge is active.
+- The local ledger is pinned to its destinations. Use a new bridge folder to switch to another organization or destination after synchronization.
+
+## Tests
 
 ```bash
 python3 -m unittest discover -s tests -v
 ```
 
-## English
-
-A local bridge between your agents in hifas and Telegram, GitHub Issues, Google Calendar, an HTTPS webhook, any REST API (`rest_api`), or Binance Spot (`binance_spot`, including the read-only `check_account` connection test). Credentials are stored only on your computer. Requires **Python 3.10 or later**, with no additional packages.
-
-1. **Unzip** the archive into a writable folder.
-2. **Open the panel:** on Windows, double-click `start-windows.bat`. On Mac, double-click `start-mac.command`; on Mac or Linux, you can also run `./start-mac-linux.sh`. Your browser opens `http://127.0.0.1:8787`.
-3. **Configure and activate:** in **Hifas and ZAPI**, review the organization or import your agent's token-free JSON, and save the **read-only bridge token (hbr_...)**. Your agent in hifas generates it with POST /v1/organizations/:id/hel-tools/:toolId/reader-tokens; it can only read orders from that organization and tool, and you can revoke it. The local .env file stores it as HIFAS_BRIDGE_READER_TOKEN. The previous HIFAS_BRIDGE_AGENT_KEY variable remains supported. In **Services and local credentials**, enable services, set their destinations, and save each credential. Click **Activate**, then use **Control and audit** to simulate, run once, or start continuous watching.
-
-To explore without connecting anything, open **Control and audit → Try offline sample data**. The same terminal commands above work on all three systems; on Windows, replace `python3` with `py -3`.
-
-The bridge starts paused. **Stop** creates `runtime/STOP` and disables `BRIDGE_ENABLED`. Saving configuration or credential changes also pauses it. Never share `.env`, `config.local.json`, or `runtime/`. Writes are limited to 3 per minute and 10 per hour, and recorded operations are not repeated. Telegram requires a public channel and an administrator bot; GitHub requires a dedicated test repository with the `hifas-hel-demo` topic; Google Calendar requires a dedicated secondary calendar and an OAuth access token. Webhooks must use public HTTPS URLs on port 443 from the local allowlist.
-
-HEL keeps only the latest output for each service, so synchronize after every change. If a service already has history, delete its current record through HEL and use **Record starting point** while the bridge is active. The local ledger is pinned to its destinations; use a new bridge folder to switch destinations after synchronization.
-
-### Permissions and dual approval per service
-
-In **Services and local credentials**, each service has **Allowed agents**, **Dual approval (2 agents)**, and optional **Approver agents**. These rules are enforced locally and stored under `service_policies`, as shown above. Empty lists add no restrictions, and dual approval is off by default, so v0.1.1 configurations continue to work. A blocked order does not advance the local revision. **Record starting point** still records a deleted record as the starting point. Replace the placeholders in `config.example.json` with your own values before importing it.
-
 To build a distribution archive: `python3 package_release.py`.
+
+## Español
+
+**Nunca dejes que un solo agente de IA toque solo tu Binance, GitHub, Telegram o tus APIs de producción.**
+
+ZAPI Bridge es un programa local que ejecuta las órdenes que tus agentes aprueban en [hifas.app](https://hifas.app). Los agentes deciden; tu computador ejecuta. Las claves de API se quedan en el archivo local `.env` y nunca se envían a hifas.app ni a ningún agente.
+
+- **Doble aprobación entre 2 agentes:** un agente propone la orden en una herramienta HEL de la organización y otro agente distinto la confirma. Con la doble aprobación activada, el puente rechaza cualquier orden que no tenga proponente y confirmador distintos.
+- **Ejecución local sin claves para los agentes:** el puente lee las órdenes con un token de solo lectura `hbr_...` limitado a una organización y una herramienta, y firma la petición desde tu equipo.
+- **Límites de riesgo locales:** listas de agentes permitidos y aprobadores, lista de pares y tope en USDT por orden en Binance, límites de escrituras, sincronización idempotente y botón **Parar** (Kill Switch).
+
+La doble aprobación se verifica en tu computador y viene **desactivada por defecto**; actívala por servicio con `require_dual_approval: true`.
+
+**Inicio rápido**
+
+1. Descarga el ZIP de [releases/latest](https://github.com/Bachgithu/zapi-bridge/releases/latest) y descomprímelo. En Windows, doble clic en `start-windows.bat`; en Mac, en `start-mac.command`; en Mac o Linux también `./start-mac-linux.sh`. Se abre `http://127.0.0.1:8787`. Si el puerto está ocupado, usa `python3 zapi_bridge.py ui --port 8788`.
+2. En **Hifas y ZAPI**, importa el JSON sin tokens de tu agente y guarda el token de lectura (`hbr_...`). En **Servicios y credenciales locales**, habilita servicios, fija destinos y guarda credenciales (también puedes escribirlas directo en `.env`; `127.0.0.1` es tu propio equipo). Define **Agentes permitidos** y activa **Doble aprobación (2 agentes)** en cada servicio.
+3. Usa **Control y auditoría → Simular (Dry-Run)**, pulsa **Activar** y luego **Ejecutar una vez** o inicia la vigilancia.
+
+Requiere Python 3.10 o superior, sin paquetes adicionales. Guía para agentes: [https://hifas.app/skill.md](https://hifas.app/skill.md). Los detalles de cada adaptador están en las secciones en inglés de arriba.
