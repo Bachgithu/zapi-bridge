@@ -229,11 +229,37 @@ async function perform(fn) {
  await refresh(false);
 }
 
+// Servidores de exchange (guardados en .env, fuera de config.json).
+// Se guardan junto con las credenciales de su tarjeta o con "Guardar configuración",
+// y los cambios aún no guardados se conservan cuando el panel se vuelve a dibujar.
+function snapshotLocalUrls() {
+ const out = {};
+ document.querySelectorAll("input[data-url-kind]").forEach(input => {
+   if (input.value !== (input.dataset.savedUrl || "")) out[input.id] = input.value;
+ });
+ return out;
+}
+function restoreLocalUrls(drafts) {
+ for (const [id, v] of Object.entries(drafts || {})) if ($(id)) $(id).value = v;
+}
+async function savePendingUrls(scope) {
+ const root = scope || document;
+ for (const input of [...root.querySelectorAll("input[data-url-kind]")]) {
+   const value = input.value.trim();
+   if (value === (input.dataset.savedUrl || "").trim()) continue;
+   if (input.dataset.urlKind === "binance_spot") await api("/api/binance-url", {base_url: value});
+   else await api("/api/exchange-url", {adapter: input.dataset.urlKind, base_url: value});
+   input.dataset.savedUrl = value;
+ }
+}
+
 function secretControl(key, optional=false, customTitle=null, envField=null) {
  const configured = !!(state && state.secrets[key] && state.secrets[key].configured);
  const input = el("input", {type:"password", id:"secret-"+key, autocomplete:"new-password",
    spellcheck:"false", placeholder:configured ? t("replacePlaceholder") : key === "hifas" ? "hbr_..." : t("secretPlaceholder")});
  const save = el("button", {type:"button", class:"secondary", text:t("save"), onclick:() => perform(async () => {
+   const card = save.closest(".service-card");
+   if (card) await savePendingUrls(card);
    const value = input.value;
    input.value = "";
    const body = {name:key, value};
@@ -282,10 +308,67 @@ const ADAPTER_FIELDS = {
   {k:"allowed_order_types",type:"list",es:"Tipos de orden permitidos",en:"Allowed order types",def:["MARKET","LIMIT"],ph:"MARKET, LIMIT"},
   {k:"max_notional_usdt",type:"number",es:"Máximo por orden (USDT)",en:"Maximum per order (USDT)",def:15},
   {k:"test_mode",type:"check",es:"Modo de prueba: solo validar órdenes",en:"Test mode: only validate orders",def:true}
+ ],
+ binance_futures:[
+  {k:"allowed_symbols",type:"list",es:"Contratos permitidos (USDT)",en:"Allowed contracts (USDT)",ph:"BTCUSDT, ETHUSDT",full:true},
+  {k:"allowed_sides",type:"list",es:"Lados permitidos",en:"Allowed sides",def:["BUY","SELL"],ph:"BUY, SELL"},
+  {k:"allowed_order_types",type:"list",es:"Tipos de orden permitidos",en:"Allowed order types",def:["MARKET","LIMIT"],ph:"MARKET, LIMIT"},
+  {k:"max_notional_usdt",type:"number",es:"Máximo por orden (USDT)",en:"Maximum per order (USDT)",def:15},
+  {k:"max_leverage",type:"number",es:"Apalancamiento máximo (1-20)",en:"Maximum leverage (1-20)",def:3},
+  {k:"allow_reduce_only",type:"check",es:"Permitir órdenes reduceOnly",en:"Allow reduceOnly orders",def:true},
+  {k:"test_mode",type:"check",es:"Modo de prueba: solo validar órdenes (/fapi/v1/order/test)",en:"Test mode: only validate orders (/fapi/v1/order/test)",def:true}
+ ],
+ kraken_spot:[
+  {k:"allowed_pairs",type:"list",es:"Pares permitidos",en:"Allowed pairs",ph:"XBTUSD, ETHUSD",full:true},
+  {k:"allowed_sides",type:"list",es:"Lados permitidos",en:"Allowed sides",def:["buy","sell"],ph:"buy, sell"},
+  {k:"allowed_order_types",type:"list",es:"Tipos de orden permitidos",en:"Allowed order types",def:["market","limit"],ph:"market, limit"},
+  {k:"max_notional_usd",type:"number",es:"Máximo por orden (USD)",en:"Maximum per order (USD)",def:15},
+  {k:"test_mode",type:"check",es:"Modo de prueba: solo validar órdenes (validate=true)",en:"Test mode: only validate orders (validate=true)",def:true}
+ ],
+ kraken_futures:[
+  {k:"allowed_symbols",type:"list",es:"Contratos permitidos",en:"Allowed contracts",ph:"PF_XBTUSD, PF_ETHUSD",full:true},
+  {k:"allowed_sides",type:"list",es:"Lados permitidos",en:"Allowed sides",def:["buy","sell"],ph:"buy, sell"},
+  {k:"allowed_order_types",type:"list",es:"Tipos de orden permitidos",en:"Allowed order types",def:["mkt","lmt"],ph:"mkt, lmt"},
+  {k:"max_notional_usd",type:"number",es:"Máximo por orden (USD)",en:"Maximum per order (USD)",def:15},
+  {k:"max_leverage",type:"number",es:"Apalancamiento máximo (1-20)",en:"Maximum leverage (1-20)",def:3},
+  {k:"test_mode",type:"check",es:"Modo de prueba: validar localmente y verificar la autenticación, sin enviar órdenes",en:"Test mode: validate locally and verify authentication, without sending orders",def:true}
  ]
 };
-function isNewService(s) { return s.adapter === "rest_api" || s.adapter === "binance_spot"; }
-function adapterFields(s) { return ADAPTER_FIELDS[s.adapter === "rest_api" ? "rest" : "binance"]; }
+const EXCHANGES = {
+ binance_futures:{title:"Binance Futuros USDS-M (binance_futures)",
+  desc:["Órdenes de futuros firmadas localmente con límites de importe y apalancamiento.","Locally signed futures orders with notional and leverage limits."],
+  server:"BINANCE_FUTURES_BASE_URL", def:"https://testnet.binancefuture.com",
+  test:["Probar conexión / leer cuenta Binance Futuros","Test Binance Futures connection / read account"],
+  endpoint:"/api/binance-futures/test-account", name:["Binance Futuros","Binance Futures"],
+  testLabel:["MODO PRUEBA (/fapi/v1/order/test)","TEST MODE (/fapi/v1/order/test)"],
+  demo:b => b.startsWith("https://testnet.binancefuture.com"),
+  secrets:[["binance_key","Binance API Key"],["binance_secret","Binance API Secret"],["binance_futures_key","Binance Futures API Key"],["binance_futures_secret","Binance Futures API Secret"],["binance_proxy",null]],
+  hint:["Se recomienda doble aprobación. MARKET requiere quantity; si no indicas notional_usdt, el importe se verifica con el precio de marca. Las claves de Futuros son opcionales: si faltan, se usan BINANCE_API_KEY y BINANCE_API_SECRET.",
+        "Dual approval is recommended. MARKET requires quantity; if notional_usdt is omitted, the notional is checked with the mark price. Futures keys are optional: if missing, BINANCE_API_KEY and BINANCE_API_SECRET are used."]},
+ kraken_spot:{title:"Kraken Spot (kraken_spot)",
+  desc:["Órdenes Spot firmadas localmente con HMAC-SHA512 y límites de riesgo.","Locally signed Spot orders with HMAC-SHA512 and risk limits."],
+  server:"KRAKEN_BASE_URL", def:"https://api.kraken.com",
+  test:["Probar conexión / leer saldos Kraken","Test Kraken connection / read balances"],
+  endpoint:"/api/kraken-spot/test-account", name:["Kraken Spot","Kraken Spot"],
+  testLabel:["MODO PRUEBA (validate=true)","TEST MODE (validate=true)"], demo:() => false,
+  secrets:[["kraken_key","Kraken API Key"],["kraken_secret","Kraken API Secret (base64)"],["binance_proxy",null]],
+  hint:["Se recomienda doble aprobación. limit usa volume y price; market requiere notional_usd o cost (o volume con oflags=viqc). En modo prueba Kraken valida la orden con validate=true sin colocarla.",
+        "Dual approval is recommended. limit uses volume and price; market requires notional_usd or cost (or volume with oflags=viqc). In test mode Kraken validates the order with validate=true without placing it."]},
+ kraken_futures:{title:"Kraken Futures (kraken_futures)",
+  desc:["Órdenes de futuros firmadas localmente (Authent) con límites de importe y apalancamiento.","Locally signed futures orders (Authent) with notional and leverage limits."],
+  server:"KRAKEN_FUTURES_BASE_URL", def:"https://demo-futures.kraken.com",
+  test:["Probar conexión / leer cuenta Kraken Futures","Test Kraken Futures connection / read account"],
+  endpoint:"/api/kraken-futures/test-account", name:["Kraken Futures","Kraken Futures"],
+  testLabel:["MODO PRUEBA (validación local + autenticación)","TEST MODE (local validation + authentication)"],
+  demo:b => b.startsWith("https://demo-futures.kraken.com"),
+  secrets:[["kraken_futures_key","Kraken Futures API Key"],["kraken_futures_secret","Kraken Futures API Secret (base64)"],["binance_proxy",null]],
+  hint:["Se recomienda doble aprobación. lmt usa size y limitPrice; mkt requiere notional_usd. En modo prueba se validan los límites y la autenticación firmada (GET accounts) sin enviar la orden. Con Demo Futures y test_mode=false se envían órdenes con fondos de demostración.",
+        "Dual approval is recommended. lmt uses size and limitPrice; mkt requires notional_usd. In test mode the limits and signed authentication (GET accounts) are checked without sending the order. With Demo Futures and test_mode=false, orders use demo funds."]}
+};
+const EXCHANGE_KINDS = Object.keys(EXCHANGES);
+const exchangeAccountResults = {};
+function isNewService(s) { return s.adapter === "rest_api" || s.adapter === "binance_spot" || EXCHANGE_KINDS.includes(s.adapter); }
+function adapterFields(s) { return ADAPTER_FIELDS[s.adapter === "rest_api" ? "rest" : s.adapter === "binance_spot" ? "binance" : s.adapter] || []; }
 function fieldId(s,k) { return "adapter-"+s.key+"-"+k; }
 
 function collectAdapters(c) {
@@ -316,6 +399,7 @@ function collectAdapters(c) {
        out[f.k] = v.split(",").map(x => x.trim().toUpperCase()).filter(Boolean);
      } else if (f.type === "number") {
        out[f.k] = v === "" ? null : Number(v);
+       if (f.k === "max_leverage" && out[f.k] !== null && Number.isInteger(out[f.k]) === false) out[f.k] = out[f.k];
      } else if (f.type === "json") {
        if (v) {
          try { out[f.k] = JSON.parse(v); }
@@ -369,7 +453,119 @@ function binanceBadge(test, base) {
  return el("span", {class:"safety-badge "+cls, text});
 }
 
+function exchangeBadge(kind, test, base) {
+ const x = EXCHANGES[kind];
+ if (test) return el("span", {class:"safety-badge safe", text:L(...x.testLabel)});
+ if (x.demo(base || "")) return el("span", {class:"safety-badge warn", text:L("DEMO/TESTNET — órdenes con saldo ficticio","DEMO/TESTNET — orders with test funds")});
+ return el("span", {class:"safety-badge danger", text:L("LIVE — dinero real","LIVE — real money")});
+}
+
+function showExchangeAccount(box, kind, out) {
+ box.replaceChildren();
+ const name = L(...EXCHANGES[kind].name);
+ if (!out || out.ok !== true) {
+   box.className = "binance-account full bad";
+   const err = out ? (lang === "en" ? (out.error_en || out.error) : out.error) : "";
+   box.append(el("p", {class:"account-line", text:L(`No se pudo conectar con ${name}. `, `Could not connect to ${name}. `) + (err || "")}));
+   return;
+ }
+ box.className = "binance-account full good";
+ const yes = v => v ? L("sí","yes") : L("no","no");
+ const ul = el("ul", {class:"account-balances"});
+ if (kind === "binance_futures") {
+   box.append(el("p", {class:"account-line", text:L("Conexión autenticada correctamente","Authenticated connection successful")
+     + " · canTrade: " + yes(out.can_trade)
+     + " · " + L("Saldo total: ","Total wallet balance: ") + (out.total_wallet_balance ?? "—")
+     + " · " + L("Disponible: ","Available: ") + (out.available_balance ?? "—")
+     + " · " + L("PnL no realizado: ","Unrealized PnL: ") + (out.total_unrealized_profit ?? "—")
+     + " · " + L("Posiciones abiertas: ","Open positions: ") + (out.open_positions_count ?? "—")}));
+   for (const a of (out.nonzero_assets || [])) ul.append(el("li", {class:"mono", text:`${a.asset}: ${a.wallet_balance} (${L("disponible","available")} ${a.available_balance ?? "—"})`}));
+ } else if (kind === "kraken_spot") {
+   box.append(el("p", {class:"account-line", text:L("Conexión autenticada correctamente","Authenticated connection successful")}));
+   for (const b of (out.nonzero_balances || [])) ul.append(el("li", {class:"mono", text:`${b.asset}: ${b.balance}`}));
+ } else {
+   box.append(el("p", {class:"account-line", text:L("Conexión autenticada correctamente","Authenticated connection successful")
+     + (out.demo ? " · " + L("Demo Futures","Demo Futures") : "")}));
+   for (const a of (out.accounts || [])) {
+     const parts = [a.account + (a.type ? ` (${a.type})` : "")];
+     for (const f of ["portfolioValue","collateralValue","availableMargin","pnl","balanceValue"]) if (a[f] !== undefined) parts.push(`${f}: ${a[f]}`);
+     if (a.nonzero_balances) parts.push(Object.entries(a.nonzero_balances).map(([k,v]) => `${k}: ${v}`).join(", "));
+     ul.append(el("li", {class:"mono", text:parts.join(" · ")}));
+   }
+ }
+ if (ul.children.length) box.append(ul);
+ else box.append(el("p", {class:"account-line", text:L("Saldo actual: 0","Current balance: 0")}));
+ box.append(el("p", {class:"hint", text:(out.base_url || "")}));
+}
+
+function renderExchange(s, c, box, badges) {
+ const kind = s.adapter, x = EXCHANGES[kind];
+ const options = (c.service_adapters || {})[s.id] || {};
+ const base = ((state.exchange_connections || {})[kind] || {}).base_url || x.def;
+ badges.append(exchangeBadge(kind, options.test_mode !== false, base),
+   el("span", {class:"safety-badge safe", text:L("Sin retiros ni transferencias","No withdrawals or transfers")}),
+   el("span", {class:"safety-badge safe", text:L("Claves solo en .env local","Keys only in local .env")}));
+ box.append(badges);
+ for (const f of adapterFields(s)) {
+   const id = fieldId(s,f.k);
+   const value = options[f.k] !== undefined ? options[f.k] : f.def;
+   let n;
+   if (f.type === "check") {
+     n = el("input", {id,type:"checkbox"});
+     n.checked = value === true;
+   } else {
+     n = el("input", {id,type:f.type === "number" ? "number" : "text",class:"mono",
+       autocomplete:"off",spellcheck:"false",placeholder:f.ph || "",
+       min:f.type === "number" ? "0" : null,step:f.type === "number" ? (f.k === "max_leverage" ? "1" : "any") : null});
+     n.value = value == null ? "" : Array.isArray(value) ? value.join(", ") : String(value);
+   }
+   n.addEventListener("input", () => { n.dataset.touched = "1"; });
+   n.addEventListener("change", () => { n.dataset.touched = "1"; });
+   const title = L(f.es,f.en);
+   box.append(f.type === "check" ? el("label", {class:"check full"},[n,el("span",{text:title})])
+                                : label(title,n,f.full ? "full" : ""));
+ }
+ box.append(el("p", {class:"hint full",text:L(...x.hint)}));
+ const test = box.querySelector("#"+fieldId(s,"test_mode"));
+ if (test) test.addEventListener("change", () => badges.replaceChild(exchangeBadge(kind, test.checked, base), badges.firstChild));
+ const url = el("input", {id:"exchange-base-"+s.key,class:"mono",autocomplete:"off",spellcheck:"false",
+   placeholder:x.def,"data-local":"1","data-url-kind":kind,"data-saved-url":base});
+ url.value = base;
+ const save = el("button", {type:"button",class:"secondary",text:L("Guardar servidor","Save server"),onclick:() => {
+   perform(async () => {
+     await api("/api/exchange-url",{adapter:kind, base_url:url.value.trim()});
+     await refresh(true);
+     notice(L("Servidor guardado.","Server saved."));
+   });
+ }});
+ box.append(label(L(`Servidor (${x.server}, guardado en .env)`, `Server (${x.server}, saved in .env)`),
+   el("div",{class:"secret-row"},[url,save]),"full"));
+ const result = el("div", {id:"exchange-account-"+s.key, class:"binance-account full", role:"status"});
+ const testBtn = el("button", {type:"button", class:"secondary", id:"exchange-test-"+s.key,
+   text:L(...x.test), onclick:() => {
+   if (dirty) return notice(t("unsaved"),true);
+   testBtn.disabled = true;
+   result.textContent = L("Consultando (solo lectura)…","Checking (read-only)…");
+   result.className = "binance-account full";
+   savePendingUrls(testBtn.closest(".service-card")).then(() => api(x.endpoint, {})).then(out => {
+     exchangeAccountResults[s.key] = out;
+     showExchangeAccount(result, kind, out);
+   }).catch(e => {
+     exchangeAccountResults[s.key] = {ok:false, error:e.message};
+     showExchangeAccount(result, kind, exchangeAccountResults[s.key]);
+   }).finally(() => { testBtn.disabled = false; });
+ }});
+ box.append(el("div", {class:"row wrap full"}, [testBtn]), result);
+ if (exchangeAccountResults[s.key]) showExchangeAccount(result, kind, exchangeAccountResults[s.key]);
+}
+
 function renderAdapter(s, c, card) {
+ if (EXCHANGE_KINDS.includes(s.adapter)) {
+   const box = el("div", {class:"adapter-fields"});
+   renderExchange(s, c, box, el("div", {class:"row wrap"}));
+   card.append(box);
+   return;
+ }
  const options = (c.service_adapters || {})[s.id] || {};
  const box = el("div", {class:"adapter-fields"});
  const badges = el("div", {class:"row wrap"});
@@ -423,10 +619,9 @@ function renderAdapter(s, c, card) {
    const test = box.querySelector("#"+fieldId(s,"test_mode"));
    test.addEventListener("change", () => badges.replaceChild(binanceBadge(test.checked,base),badges.firstChild));
    const url = el("input", {id:"binance-base-"+s.key,class:"mono",autocomplete:"off",spellcheck:"false",
-     placeholder:"https://testnet.binance.vision","data-local":"1"});
+     placeholder:"https://testnet.binance.vision","data-local":"1","data-url-kind":"binance_spot","data-saved-url":base});
    url.value = base;
    const save = el("button", {type:"button",class:"secondary",text:L("Guardar servidor","Save server"),onclick:() => {
-     if (dirty) return notice(t("unsaved"),true);
      perform(async () => {
        await api("/api/binance-url",{base_url:url.value.trim()});
        await refresh(true);
@@ -442,7 +637,7 @@ function renderAdapter(s, c, card) {
      testBtn.disabled = true;
      result.textContent = L("Consultando Binance (solo lectura)…","Checking Binance (read-only)…");
      result.className = "binance-account full";
-     api("/api/binance/test-account", {}).then(out => {
+     savePendingUrls(testBtn.closest(".service-card")).then(() => api("/api/binance/test-account", {})).then(out => {
        binanceAccountResult = out;
        showBinanceAccount(result, out);
      }).catch(e => {
@@ -536,10 +731,11 @@ function renderForms() {
    let desc = isNewService(s) ? "" : t(s.key+"Desc");
    if (isNewService(s)) {
      const rest = s.adapter === "rest_api";
-     title = rest ? L("REST genérico","Generic REST") + " (rest_api)" : "Binance Spot (binance_spot)";
+     const exch = EXCHANGES[s.adapter];
+     title = rest ? L("REST genérico","Generic REST") + " (rest_api)" : exch ? exch.title : "Binance Spot (binance_spot)";
      if (s.custom) title += " · " + s.id;
      desc = rest ? L("Conecta cualquier API REST con la configuración local.","Connect any REST API using local configuration.")
-                 : L("Órdenes Spot firmadas localmente con límites de riesgo.","Locally signed Spot orders with risk limits.");
+                 : exch ? L(...exch.desc) : L("Órdenes Spot firmadas localmente con límites de riesgo.","Locally signed Spot orders with risk limits.");
      if (rest) {
        input.value = ((c.service_adapters || {})[s.id] || {}).endpoint_url || "";
        input.setAttribute("placeholder","https://api.example.com/items");
@@ -608,6 +804,12 @@ function renderForms() {
      if (s.adapter === "rest_api") {
        const name = s.custom ? "rest:"+s.id : "rest";
        card.append(secretControl(name,false,L("Credencial local REST","Local REST credential"),fieldId(s,"secret_env_var")));
+     } else if (EXCHANGES[s.adapter]) {
+       for (const [key, title] of EXCHANGES[s.adapter].secrets) {
+         if (key === "binance_proxy") card.append(secretControl(key, true, L("Proxy HTTP (opcional)","HTTP proxy (optional)")));
+         else if (key.startsWith("binance_futures")) card.append(secretControl(key, true, title + L(" (opcional)"," (optional)")));
+         else card.append(secretControl(key, false, title));
+       }
      } else {
        card.append(secretControl("binance_key",false,"Binance API Key"),
                    secretControl("binance_secret",false,"Binance API Secret"),
@@ -713,13 +915,21 @@ async function refresh(force=false) {
    const next = await api("/api/status");
    const first = state === null;
    state = next;
-   const sig = JSON.stringify([state.secrets, state.binance_connection || null]);
+   const sig = JSON.stringify([state.secrets, state.binance_connection || null, state.exchange_connections || null]);
    if (first || force || (!dirty && sig !== credentialSignature)) {
      // Conservar otras credenciales que el usuario esté escribiendo.
      const pending = {};
      document.querySelectorAll('input[type="password"]').forEach(i => { if (i.value) pending[i.id] = i.value; });
-     renderForms();
+     const urlDrafts = snapshotLocalUrls();
+     // Conservar cambios de configuración aún no guardados al redibujar (p. ej. tras guardar una credencial).
+     const keepDirty = !first && dirty;
+     const draft = keepDirty ? collect() : null;
+     const original = state.config;
+     if (draft) state.config = draft;
+     try { renderForms(); } finally { state.config = original; }
+     dirty = keepDirty;
      for (const [id,v] of Object.entries(pending)) if ($(id)) $(id).value = v;
+     restoreLocalUrls(urlDrafts);
    }
    credentialSignature = sig;
    renderStatus();
@@ -766,11 +976,13 @@ document.querySelectorAll("[data-lang]").forEach(b => b.addEventListener("click"
  translate();
  if (state) {
    const draft = dirty ? collect() : null;
+   const urlDrafts = snapshotLocalUrls();
    const original = state.config;
    if (draft) state.config = draft;
    renderForms();
    state.config = original;
    dirty = !!draft;
+   restoreLocalUrls(urlDrafts);
    renderStatus();
    if (!$("result").classList.contains("hidden") && lastShownResult) showResult(lastShownResult);
  }
@@ -787,6 +999,7 @@ for (const id of ["tab-hifas","tab-services"]) {
 $("save-config").addEventListener("click", () => perform(async () => {
  const config = collect();
  const pending = [...document.querySelectorAll('input[type="password"]')].filter(i => i.value);
+ await savePendingUrls();
  await api("/api/config", {config});
  for (const input of pending) {
    const value = input.value;

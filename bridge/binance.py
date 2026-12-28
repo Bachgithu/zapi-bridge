@@ -291,7 +291,7 @@ class BinanceAdapter:
         query = urlencode(signed)
         signature = hmac.new(secret.encode("utf-8"), query.encode("utf-8"), hashlib.sha256).hexdigest()
         query += "&signature=" + signature
-        headers = {"X-MBX-APIKEY": key, "Accept": "application/json", "User-Agent": "zapi-bridge/0.3.2"}
+        headers = {"X-MBX-APIKEY": key, "Accept": "application/json", "User-Agent": "zapi-bridge/0.4.0"}
         url = base + path
         data = None
         if method == "POST":
@@ -597,7 +597,7 @@ def _api_key_restrictions(base, key, secret, proxies, clock, timeout):
         query = urlencode(signed)
         signature = hmac.new(secret.encode("utf-8"), query.encode("utf-8"), hashlib.sha256).hexdigest()
         url = base + RESTRICTIONS_PATH + "?" + query + "&signature=" + signature
-        headers = {"X-MBX-APIKEY": key, "Accept": "application/json", "User-Agent": "zapi-bridge/0.3.2"}
+        headers = {"X-MBX-APIKEY": key, "Accept": "application/json", "User-Agent": "zapi-bridge/0.4.0"}
         opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies), NoRedirect())
         req = urllib.request.Request(url, headers=headers, method="GET")
         with opener.open(req, timeout=timeout) as response:
@@ -649,7 +649,7 @@ def check_account(env_path, clock=time.time, timeout=20):
     query = urlencode(signed)
     signature = hmac.new(secret.encode("utf-8"), query.encode("utf-8"), hashlib.sha256).hexdigest()
     url = base + ACCOUNT_PATH + "?" + query + "&signature=" + signature
-    headers = {"X-MBX-APIKEY": key, "Accept": "application/json", "User-Agent": "zapi-bridge/0.3.2"}
+    headers = {"X-MBX-APIKEY": key, "Accept": "application/json", "User-Agent": "zapi-bridge/0.4.0"}
     opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies), NoRedirect())
     req = urllib.request.Request(url, headers=headers, method="GET")
     status = None

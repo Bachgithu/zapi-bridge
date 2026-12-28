@@ -107,7 +107,7 @@ class Bridge:
                             ob["previous_record"] = json.dumps(
                                 {"title": title, "detail": detail, "meta": "anterior"},
                                 ensure_ascii=False, separators=(",", ":"))
-                    if kind == "binance_spot":
+                    if kind in ("binance_spot", "binance_futures", "kraken_spot", "kraken_futures"):
                         # Una orden bloqueada no debe convertir otra intención en una orden nueva.
                         ob["objective"] = original_objective
                         if original_objective == "crear" and active:

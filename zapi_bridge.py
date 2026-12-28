@@ -31,7 +31,7 @@ def main(argv=None):
                 stream.reconfigure(encoding="utf-8", errors="replace")
             except (ValueError, OSError):
                 pass
-    parser = argparse.ArgumentParser(description="ZAPI Bridge 0.3.2 — puente local para hifas.")
+    parser = argparse.ArgumentParser(description="ZAPI Bridge 0.4.0 — puente local para hifas.")
     parser.add_argument("--home", default=str(ROOT), help="Carpeta de configuración y datos locales.")
     parser.add_argument("--version", action="version", version="ZAPI Bridge " + VERSION)
     sub = parser.add_subparsers(dest="command")

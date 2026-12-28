@@ -142,7 +142,7 @@ class WebhookTransport:
             conn.request("POST", path, body=data, headers={
                 "Content-Type": "application/json",
                 "Accept": "application/json",
-                "User-Agent": "zapi-bridge/0.3.2",
+                "User-Agent": "zapi-bridge/0.4.0",
                 **(headers or {}),
             })
             response = conn.getresponse()

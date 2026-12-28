@@ -64,6 +64,21 @@
       "allowed_agents": [],
       "require_dual_approval": false,
       "approver_agents": []
+    },
+    "servicio_binance_futures": {
+      "allowed_agents": [],
+      "require_dual_approval": false,
+      "approver_agents": []
+    },
+    "servicio_kraken_spot": {
+      "allowed_agents": [],
+      "require_dual_approval": false,
+      "approver_agents": []
+    },
+    "servicio_kraken_futures": {
+      "allowed_agents": [],
+      "require_dual_approval": false,
+      "approver_agents": []
     }
   },
   "service_adapters": {
@@ -96,6 +111,60 @@
         "LIMIT"
       ],
       "max_notional_usdt": 15,
+      "test_mode": true
+    },
+    "servicio_binance_futures": {
+      "adapter": "binance_futures",
+      "allowed_symbols": [
+        "BTCUSDT",
+        "ETHUSDT"
+      ],
+      "allowed_sides": [
+        "BUY",
+        "SELL"
+      ],
+      "allowed_order_types": [
+        "MARKET",
+        "LIMIT"
+      ],
+      "max_notional_usdt": 15,
+      "max_leverage": 3,
+      "allow_reduce_only": true,
+      "test_mode": true
+    },
+    "servicio_kraken_spot": {
+      "adapter": "kraken_spot",
+      "allowed_pairs": [
+        "XBTUSD",
+        "ETHUSD"
+      ],
+      "allowed_sides": [
+        "buy",
+        "sell"
+      ],
+      "allowed_order_types": [
+        "market",
+        "limit"
+      ],
+      "max_notional_usd": 15,
+      "test_mode": true
+    },
+    "servicio_kraken_futures": {
+      "adapter": "kraken_futures",
+      "allowed_symbols": [
+        "PF_XBTUSD",
+        "PF_ETHUSD"
+      ],
+      "allowed_sides": [
+        "buy",
+        "sell"
+      ],
+      "allowed_order_types": [
+        "mkt",
+        "lmt"
+      ],
+      "max_notional_usd": 15,
+      "max_leverage": 3,
       "test_mode": true
     }
   }

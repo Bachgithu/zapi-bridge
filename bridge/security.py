@@ -5,7 +5,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 SERVICES = ("servicio_calendario", "servicio_github", "servicio_telegram", "servicio_webhook")
-NEW_SERVICES = ("servicio_rest", "servicio_binance")
+NEW_SERVICES = ("servicio_rest", "servicio_binance", "servicio_binance_futures",
+                "servicio_kraken_spot", "servicio_kraken_futures")
+ADAPTER_KINDS = ("rest_api", "binance_spot", "binance_futures", "kraken_spot", "kraken_futures")
+# Servicio reservado -> único adaptador permitido.
+FIXED_ADAPTERS = {"servicio_rest": "rest_api", "servicio_binance": "binance_spot",
+                  "servicio_binance_futures": "binance_futures", "servicio_kraken_spot": "kraken_spot",
+                  "servicio_kraken_futures": "kraken_futures"}
 
 def adapter_kind(cfg, service):
     adapters = cfg.get("service_adapters", {}) if isinstance(cfg, dict) else {}
@@ -142,12 +148,10 @@ def validate_config(cfg):
         if not custom_service_name(service) or not isinstance(options, dict):
             deny("blocked_allowlist", "Servicio personalizado no válido en service_adapters.")
         kind = options.get("adapter")
-        if kind not in ("rest_api", "binance_spot"):
+        if kind not in ADAPTER_KINDS:
             deny("blocked_allowlist", f"Adaptador no válido para {service}.")
-        if service == "servicio_rest" and kind != "rest_api":
-            deny("blocked_allowlist", "servicio_rest debe usar rest_api.")
-        if service == "servicio_binance" and kind != "binance_spot":
-            deny("blocked_allowlist", "servicio_binance debe usar binance_spot.")
+        if service in FIXED_ADAPTERS and kind != FIXED_ADAPTERS[service]:
+            deny("blocked_allowlist", f"{service} debe usar {FIXED_ADAPTERS[service]}.")
 
     allowed_services = configured_services(cfg)
     if not isinstance(services, list) or not services or any(not isinstance(s, str) for s in services) \
@@ -163,9 +167,12 @@ def validate_config(cfg):
         if options["adapter"] == "rest_api":
             from .rest import validate_rest
             validate_rest(options)
-        else:
+        elif options["adapter"] == "binance_spot":
             from .binance import validate_binance
             validate_binance(options)
+        else:
+            from .exchanges import validate_kind
+            validate_kind(options["adapter"], options)
 
     if "servicio_telegram" in services or any(
             isinstance(k, str) and "telegram" in k.lower() for k in cfg):
@@ -342,13 +349,16 @@ def _no_duplicates(pairs):
 def sanitize_record(service, raw, cfg=None):
     kind = adapter_kind(cfg, service) if cfg is not None else None
     if kind is None and service in NEW_SERVICES:
-        kind = "rest_api" if service == "servicio_rest" else "binance_spot"
+        kind = FIXED_ADAPTERS.get(service, "binance_spot")
     if kind == "rest_api":
         from .rest import sanitize_generic
         return sanitize_generic(service, raw)
     if kind == "binance_spot":
         from .binance import sanitize_order
         return sanitize_order(raw)
+    if kind in ("binance_futures", "kraken_spot", "kraken_futures"):
+        from .exchanges import sanitize_kind
+        return sanitize_kind(kind, raw)
     if not isinstance(raw, str) or len(raw) > 200:
         deny("blocked_sanitizer", "Registro ausente o demasiado largo.")
     try:

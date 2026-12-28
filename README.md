@@ -1,4 +1,4 @@
-# ZAPI Bridge 0.3.2
+# ZAPI Bridge 0.4.0
 
 **Never let a single AI agent touch your Binance, GitHub, Telegram, or production APIs alone.**
 
@@ -38,6 +38,9 @@ Dual approval is enforced on your computer, so it does not depend on the agents 
 | Adapter | Service | Local guardrails |
 | --- | --- | --- |
 | `binance_spot` | Binance Spot orders, signed locally with HMAC-SHA256 | Required symbol allowlist (USDT pairs), allowed sides and order types, `max_notional_usdt` per order (15 USDT by default), test mode (`POST /api/v3/order/test`) on by default, idempotent client order IDs, cancellation only of open limit orders. No withdrawals, transfers, margin, or futures. |
+| `binance_futures` | Binance USDS-M Futures orders, signed locally with HMAC-SHA256 | Required `allowed_symbols` (USDT contracts), allowed sides and order types, `max_notional_usdt` per order (15 by default), `max_leverage` (3 by default, 1-20), `allow_reduce_only`, test mode (`POST /fapi/v1/order/test`) on by default, idempotent client order IDs, cancellation only of open limit orders. Default server: `https://testnet.binancefuture.com`. |
+| `kraken_spot` | Kraken Spot orders, signed locally with HMAC-SHA512 (`API-Sign`) | Required `allowed_pairs`, allowed sides and order types, `max_notional_usd` per order (15 by default), test mode (Kraken `validate=true`) on by default, cancellation only of open limit orders by `txid`. Default server: `https://api.kraken.com`. |
+| `kraken_futures` | Kraken Futures orders, signed locally with `Authent` (HMAC-SHA512) | Required `allowed_symbols`, allowed sides and order types, `max_notional_usd` per order (15 by default), `max_leverage` (3 by default), test mode on by default (local validation plus a signed read of `GET /derivatives/api/v3/accounts`; no order is sent). Default server: Kraken Demo Futures `https://demo-futures.kraken.com`. |
 | `rest_api` | Any HTTPS JSON API (Bearer, API-key header, Basic, or no auth) | Public HTTPS only, no redirects, fixed destination URLs, payload templates. Covers services such as Slack, Notion, Airtable, Linear, or your own API. |
 | `telegram` | Telegram channel posts | Public channel; bot must be an administrator with post, edit, and delete rights. |
 | `github` | GitHub Issues | Dedicated test repositories only (name contains `demo`, `test`, `prueba`, or `sandbox`, and topic `hifas-hel-demo`). |
@@ -126,6 +129,29 @@ BINANCE_BASE_URL="https://testnet.binance.vision"
 - `eliminar` or `deshacer` cancels an open limit order after checking its status. A filled order is never cancelled or reversed. Order updates are not supported.
 - **Test Binance connection / read account** (`check_account`) makes read-only HMAC-SHA256 signed requests: `GET /api/v3/account` shows account type, `canTrade`, and non-zero balances, then `GET /sapi/v1/account/apiRestrictions` checks the API key's own withdrawal permission (`enableWithdrawals`). The withdrawal warning appears only if the key has that permission; `canWithdraw` in `/api/v3/account` describes the account, not the key. If `apiRestrictions` is unavailable (for example on Testnet), no warning is shown. It never creates orders.
 - The adapter does not allow withdrawals, transfers, margin, or futures. `require_dual_approval: true` is recommended. Use a Binance key with Spot permission only and withdrawals disabled.
+
+## Binance Futures, Kraken Spot, and Kraken Futures
+
+Credentials are read **only** from the local `.env`. Add the service to `services` and configure it in `service_adapters` as in `config.example.json`. Dual approval is recommended for every exchange.
+
+```dotenv
+# Binance USDS-M Futures: uses BINANCE_FUTURES_API_KEY/SECRET if set, otherwise BINANCE_API_KEY/SECRET
+BINANCE_FUTURES_BASE_URL="https://testnet.binancefuture.com"
+# Kraken Spot
+KRAKEN_API_KEY="..."
+KRAKEN_API_SECRET="..."   # base64 secret as issued by Kraken
+KRAKEN_BASE_URL="https://api.kraken.com"
+# Kraken Futures
+KRAKEN_FUTURES_API_KEY="..."
+KRAKEN_FUTURES_API_SECRET="..."   # base64 secret as issued by Kraken
+KRAKEN_FUTURES_BASE_URL="https://demo-futures.kraken.com"
+```
+
+- `binance_futures`: LIMIT notional is `quantity * price`. MARKET requires `quantity`; the notional is `quantity * mark price` (public `GET /fapi/v1/premiumIndex`), and if `notional_usdt` or `quoteOrderQty` is declared, the larger of the two values is checked. If the notional cannot be verified, the order is blocked. An order `leverage` above `max_leverage` is rejected before any request; with `test_mode: false`, a valid `leverage` is set with `POST /fapi/v1/leverage` before the order. Example record: `{"symbol":"BTCUSDT","side":"BUY","type":"LIMIT","quantity":"0.0002","price":"50000","leverage":2}`.
+- `kraken_spot`: limit notional is `volume * price`. A market order needs `notional_usd` or `cost`, or `volume` with `oflags=viqc` (volume in the quote currency). A market order given only a notional is sent with that amount and `oflags=viqc`. Example: `{"pair":"XBTUSD","type":"buy","ordertype":"limit","volume":"0.0002","price":"50000"}`.
+- `kraken_futures`: `lmt` notional is `size * limitPrice`; `mkt` requires `notional_usd`. `max_leverage` is enforced when the order declares `leverage`; the adapter never changes the account leverage. Example: `{"symbol":"PF_XBTUSD","side":"buy","orderType":"lmt","size":"0.0002","limitPrice":"50000"}`.
+- Each exchange card in the local panel has a read-only **Test connection** button: `GET /fapi/v2/account` (Binance Futures), `POST /0/private/Balance` (Kraken Spot), and `GET /derivatives/api/v3/accounts` (Kraken Futures). Results never include keys, secrets, or signatures.
+- `eliminar` or `deshacer` cancels an open limit order after checking that it is still open. Filled or market orders are never reversed. Orders validated in test mode have nothing to cancel.
 
 ## Other limits
 

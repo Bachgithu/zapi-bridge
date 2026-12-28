@@ -195,6 +195,19 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/interval":
                 app.set_interval(data.get("interval"))
                 result = {"ok": True}
+            elif path == "/api/exchange-url":
+                if set(data) != {"adapter", "base_url"}:
+                    deny("blocked_allowlist", "Solicitud de servidor de exchange no válida.")
+                app.set_exchange_url(data.get("adapter"), data.get("base_url"))
+                result = {"ok": True}
+            elif path in ("/api/binance-futures/test-account", "/api/kraken-spot/test-account",
+                          "/api/kraken-futures/test-account"):
+                if set(data) - {"service"}:
+                    deny("blocked_allowlist", "Solicitud de prueba de conexión no válida.")
+                adapter = {"/api/binance-futures/test-account": "binance_futures",
+                           "/api/kraken-spot/test-account": "kraken_spot",
+                           "/api/kraken-futures/test-account": "kraken_futures"}[path]
+                result = app.test_exchange_account(adapter)
             elif path == "/api/binance/test-account":
                 if set(data) - {"service"}:
                     deny("blocked_allowlist", "Solicitud de prueba de Binance no válida.")

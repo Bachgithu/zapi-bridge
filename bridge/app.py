@@ -23,7 +23,7 @@ from .transport import HttpTransport, TransportError
 from .webhook import WebhookAdapter, parse_webhook_url
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.3.2"
+VERSION = "0.4.0"
 SECRETS = {
     "hifas": "HIFAS_BRIDGE_AGENT_KEY",
     "telegram": "ZAPI_TELEGRAM_BOT_TOKEN",
@@ -47,6 +47,25 @@ CONFIG_KEYS = {
 
 SECRET_ENVS = set(SECRETS.values()) | {READER_ENV}
 BINANCE_ENVS = {"BINANCE_API_KEY", "BINANCE_API_SECRET", "BINANCE_BASE_URL", "BINANCE_PROXY_URL"}
+EXCHANGE_ENVS = {
+    "BINANCE_FUTURES_API_KEY", "BINANCE_FUTURES_API_SECRET", "BINANCE_FUTURES_BASE_URL",
+    "KRAKEN_API_KEY", "KRAKEN_API_SECRET", "KRAKEN_BASE_URL",
+    "KRAKEN_FUTURES_API_KEY", "KRAKEN_FUTURES_API_SECRET", "KRAKEN_FUTURES_BASE_URL",
+}
+# Credenciales editables desde el panel local (nombre -> variable .env).
+EXCHANGE_SECRETS = {
+    "binance_futures_key": "BINANCE_FUTURES_API_KEY",
+    "binance_futures_secret": "BINANCE_FUTURES_API_SECRET",
+    "kraken_key": "KRAKEN_API_KEY",
+    "kraken_secret": "KRAKEN_API_SECRET",
+    "kraken_futures_key": "KRAKEN_FUTURES_API_KEY",
+    "kraken_futures_secret": "KRAKEN_FUTURES_API_SECRET",
+}
+EXCHANGE_URLS = {
+    "binance_futures": "BINANCE_FUTURES_BASE_URL",
+    "kraken_spot": "KRAKEN_BASE_URL",
+    "kraken_futures": "KRAKEN_FUTURES_BASE_URL",
+}
 
 def is_rest_env(name):
     from .rest import rest_env_name
@@ -61,7 +80,9 @@ def is_rest_env(name):
 def secret_values(env):
     out = []
     for k, v in env.items():
-        if v and k not in ("BRIDGE_ENABLED", "BINANCE_BASE_URL"):
+        # Las URL de servidor de los exchanges no son secretas: si se ocultan, el panel
+        # muestra "[oculto]" en lugar del servidor guardado.
+        if v and k != "BRIDGE_ENABLED" and not k.endswith("_BASE_URL"):
             out.append(v)
             if k == "BINANCE_PROXY_URL":
                 from urllib.parse import urlsplit, unquote
@@ -205,7 +226,7 @@ class App:
                 deny("blocked_credentials", "El archivo local .env tiene una línea no válida.")
             k, v = line.split("=", 1)
             k, v = k.strip(), v.strip()
-            if k not in allowed and k not in BINANCE_ENVS and not is_rest_env(k):
+            if k not in allowed and k not in BINANCE_ENVS and k not in EXCHANGE_ENVS and not is_rest_env(k):
                 deny("blocked_credentials", "El archivo local .env contiene una variable no permitida.")
             if k in out:
                 deny("blocked_credentials", "El archivo local .env contiene variables duplicadas.")
@@ -355,17 +376,23 @@ class App:
                 deny("blocked_allowlist", "service_adapters debe ser un objeto por servicio.")
             for service, options in adapters.items():
                 if (not custom_service_name(service) or not isinstance(options, dict)
-                        or options.get("adapter") not in ("rest_api", "binance_spot")):
+                        or options.get("adapter") not in ("rest_api", "binance_spot", "binance_futures",
+                                                          "kraken_spot", "kraken_futures")):
                     deny("blocked_allowlist", "Servicio personalizado no válido en service_adapters.")
                 from .rest import REST_KEYS
                 from .binance import BINANCE_KEYS
-                allowed_fields = REST_KEYS if options["adapter"] == "rest_api" else BINANCE_KEYS
+                if options["adapter"] == "rest_api":
+                    allowed_fields = REST_KEYS
+                elif options["adapter"] == "binance_spot":
+                    allowed_fields = BINANCE_KEYS
+                else:
+                    from .exchanges import kind_keys
+                    allowed_fields = kind_keys(options["adapter"])
                 if set(options) - allowed_fields:
                     deny("blocked_allowlist", f"Campos no permitidos en service_adapters.{service}.")
-                if service == "servicio_rest" and options["adapter"] != "rest_api":
-                    deny("blocked_allowlist", "servicio_rest debe usar rest_api.")
-                if service == "servicio_binance" and options["adapter"] != "binance_spot":
-                    deny("blocked_allowlist", "servicio_binance debe usar binance_spot.")
+                from .security import FIXED_ADAPTERS
+                if service in FIXED_ADAPTERS and options["adapter"] != FIXED_ADAPTERS[service]:
+                    deny("blocked_allowlist", f"{service} debe usar {FIXED_ADAPTERS[service]}.")
         for k, pat in [("allowed_agents", r"ag_[a-f0-9]{16}"),
                        ("allowed_organizations", r"org_[a-f0-9]{14}")]:
             vals = cfg[k]
@@ -457,6 +484,8 @@ class App:
         }
         if name in fixed and env_var is None:
             return fixed[name]
+        if name in EXCHANGE_SECRETS and env_var is None:
+            return EXCHANGE_SECRETS[name]
         if name == "rest" or name.startswith("rest:"):
             service = "servicio_rest" if name == "rest" else name[5:]
             if env_var is not None:
@@ -488,6 +517,39 @@ class App:
                 env["BRIDGE_ENABLED"] = "false"
                 self.write_local_env(env)
 
+    def set_exchange_url(self, adapter, value):
+        if adapter not in EXCHANGE_URLS or not isinstance(value, str):
+            deny("blocked_allowlist", "Servidor de exchange no válido.")
+        value = value.strip()
+        if value:
+            if adapter == "binance_futures":
+                from .binance_futures import base_url
+            elif adapter == "kraken_spot":
+                from .kraken_spot import base_url
+            else:
+                from .kraken_futures import base_url
+            value = base_url({EXCHANGE_URLS[adapter]: value})
+        with self.mutex:
+            with self.cycle_lock():
+                self._pause()
+                env = self.read_local_env()
+                if value:
+                    env[EXCHANGE_URLS[adapter]] = value
+                else:
+                    env.pop(EXCHANGE_URLS[adapter], None)
+                env["BRIDGE_ENABLED"] = "false"
+                self.write_local_env(env)
+
+    def test_exchange_account(self, adapter):
+        """Prueba de conexión de solo lectura con Binance Futuros, Kraken Spot o Kraken Futures."""
+        from .exchanges import adapter_class
+        cls = adapter_class(adapter)
+        if cls is None:
+            deny("blocked_allowlist", "Adaptador de exchange no válido.")
+        module = __import__("bridge." + adapter, fromlist=["check_account"])
+        with self.mutex:
+            return self.redact(module.check_account(self.env_path))
+
     def set_secret(self, name, value=None, clear=False, env_var=None):
         resolved = self.secret_key(name, env_var)
         with self.mutex:
@@ -499,6 +561,15 @@ class App:
                     deny("blocked_credentials", "La credencial está vacía o contiene caracteres no válidos.")
                 if name == "telegram" and not TOKEN_RE.fullmatch(value):
                     deny("blocked_credentials", "La credencial de Telegram no tiene un formato válido.")
+                if name in ("kraken_secret", "kraken_futures_secret"):
+                    import base64
+                    import binascii
+                    try:
+                        decoded = base64.b64decode(value, validate=True)
+                    except (binascii.Error, ValueError):
+                        decoded = b""
+                    if not decoded:
+                        deny("blocked_credentials", "El secreto de Kraken debe estar en base64, tal como lo entrega Kraken.")
                 if name == "binance_proxy":
                     from urllib.parse import urlsplit
                     try:
@@ -598,6 +669,10 @@ class App:
                             deny("blocked_credentials", f"Faltan las credenciales locales para {service}.")
                         from .binance import base_url
                         base_url(env)
+                    if options.get("adapter") in ("binance_futures", "kraken_spot", "kraken_futures"):
+                        module = __import__("bridge." + options["adapter"], fromlist=["credentials"])
+                        module.credentials(env)
+                        module.base_url(env)
                 if "BRIDGE_ENABLED" in self.process_env and self.process_env.get("BRIDGE_ENABLED") != "true":
                     deny("blocked_kill_switch", "BRIDGE_ENABLED está desactivado en el entorno del proceso.")
                 if not self.config_path.exists():
@@ -664,6 +739,11 @@ class App:
                                 adapters[service] = RestAdapter(cfg, service, env=env, live=True, stop_file=stop)
                             elif kind == "binance_spot":
                                 adapters[service] = BinanceAdapter(
+                                    cfg, service, env_path=self.env_path, env=env, live=True,
+                                    stop_file=stop, ledger=ledger)
+                            elif kind in ("binance_futures", "kraken_spot", "kraken_futures"):
+                                from .exchanges import adapter_class
+                                adapters[service] = adapter_class(kind)(
                                     cfg, service, env_path=self.env_path, env=env, live=True,
                                     stop_file=stop, ledger=ledger)
                         bridge = Bridge(cfg, source, ledger, adapters, env=env, live=True, stop_file=stop)
@@ -960,6 +1040,16 @@ class App:
         for name, key in (("binance_key", "BINANCE_API_KEY"), ("binance_secret", "BINANCE_API_SECRET"),
                           ("binance_proxy", "BINANCE_PROXY_URL")):
             secrets_status[name] = {"configured": bool(env.get(key))}
+        for name, key in EXCHANGE_SECRETS.items():
+            secrets_status[name] = {"configured": bool(env.get(key))}
+        from .binance_futures import DEFAULT_BASE_URL as BF_DEFAULT
+        from .kraken_spot import DEFAULT_BASE_URL as KS_DEFAULT
+        from .kraken_futures import DEFAULT_BASE_URL as KF_DEFAULT
+        exchange_connections = {
+            "binance_futures": {"base_url": env.get("BINANCE_FUTURES_BASE_URL") or BF_DEFAULT},
+            "kraken_spot": {"base_url": env.get("KRAKEN_BASE_URL") or KS_DEFAULT},
+            "kraken_futures": {"base_url": env.get("KRAKEN_FUTURES_BASE_URL") or KF_DEFAULT},
+        }
         rest_services = {"servicio_rest"} | {
             s for s, o in cfg.get("service_adapters", {}).items() if o.get("adapter") == "rest_api"}
         for service in rest_services:
@@ -971,6 +1061,7 @@ class App:
         return self.redact({
             "version": VERSION,
             "binance_connection": {"base_url": env.get("BINANCE_BASE_URL") or DEFAULT_BASE_URL},
+            "exchange_connections": exchange_connections,
             "config": cfg,
             "saved": self.config_path.exists(),
             "active": self.blocked_reason(True) is None,

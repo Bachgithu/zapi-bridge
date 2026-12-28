@@ -40,8 +40,8 @@ def packaged_binding(cfg):
                 "adapter": "rest_api",
                 **{a: options.get(a + "_url") or base for a in ("create", "update", "delete")},
             }
-        elif options.get("adapter") == "binance_spot":
-            destinations[service] = {"adapter": "binance_spot"}
+        elif options.get("adapter") in ("binance_spot", "binance_futures", "kraken_spot", "kraken_futures"):
+            destinations[service] = {"adapter": options.get("adapter")}
     return {"packaged": 1, "identity": identity, "destinations": destinations}
 
 class Ledger:

@@ -204,14 +204,23 @@ class DryRunAdapter:
         from .binance import BinanceAdapter
         return BinanceAdapter(self.cfg, self.service, env_path=self.env_path, ledger=self.ledger)
 
+    def _exchange(self, kind):
+        from .exchanges import adapter_class
+        return adapter_class(kind)(self.cfg, self.service, env_path=self.env_path, ledger=self.ledger)
+
     def preflight_order(self, action, external_id, record, ob, state):
         from .rest import build_request, _name
+        from .exchanges import EXCHANGE_KINDS
         if self._kind() == "rest_api":
             build_request(self.cfg, self.service, _name(action), external_id, ob)
         elif self._kind() == "binance_spot":
             if action == "crear" and ob.get("objective") != "crear":
                 deny("blocked_risk", "Binance no vuelve a crear una orden mediante deshacer.")
             self._binance().preview(action, external_id, ob)
+        elif self._kind() in EXCHANGE_KINDS:
+            if action == "crear" and ob.get("objective") != "crear":
+                deny("blocked_risk", "El exchange no vuelve a crear una orden mediante deshacer.")
+            self._exchange(self._kind()).preview(action, external_id, ob)
 
     def _preview(self, action, external_id, ob):
         from .rest import build_request, _name, stable_id
@@ -219,6 +228,25 @@ class DryRunAdapter:
         if kind == "rest_api":
             preview = build_request(self.cfg, self.service, _name(action), external_id, ob)
             result_id = stable_id(self.cfg, ob) if action == "crear" else external_id
+        elif kind in ("binance_futures", "kraken_spot", "kraken_futures"):
+            from .exchanges import client_id
+            x = self._exchange(kind)
+            preview = x.preview(action, external_id, ob)
+            if action == "crear":
+                prefix = {"binance_futures": "zapif_", "kraken_spot": "zapik_", "kraken_futures": "zapikf_"}[kind]
+                result_id = client_id(prefix, self.service, ob.get("revision"))
+                payload = preview.get("payload") or preview.get("validated_order") or {}
+                x._put({
+                    "client_order_id": result_id, "order_id": None, "txid": None,
+                    "symbol": payload.get("symbol"), "pair": payload.get("pair"),
+                    "side": payload.get("side"), "type": payload.get("type"),
+                    "ordertype": payload.get("ordertype"), "order_type": payload.get("orderType"),
+                    "test_mode": preview["test_mode"], "base_url": preview["url"].split("/fapi/")[0]
+                        .split("/0/")[0].split("/derivatives/")[0] if preview.get("url") else None,
+                    "status": "DRY_RUN",
+                })
+            else:
+                result_id = external_id
         else:
             b = self._binance()
             preview = b.preview(action, external_id, ob)
