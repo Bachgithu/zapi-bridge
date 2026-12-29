@@ -418,7 +418,7 @@ def confirm_closed(cfg, ledger, source, s, c, now, env=None):
     except Blocked as e:
         _complain(ledger, store, s, "blocked_attestation", e.reason)
     except TransportError as e:
-        if token and e.status == 401:
+        if token and e.status == 401 and not getattr(e, "code", None):
             _complain(ledger, store, s, "blocked_attestation",
                       f"hifas rechazó {CONFIRM_ENV}: está revocado o ya no es válido. Emite uno nuevo.")
         else:

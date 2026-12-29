@@ -32,7 +32,7 @@ Publishing is best effort and never delays trading. Failures are retried every 2
 #### Confirm-only token
 
 1. The strategy must be open to followers on hifas and linked to the log. hifas links the organization log the bridge creates automatically. For a personal log or one with another name, the founder sets `public_log_id` with `PUT /v1/organizations/:org/hel-tools/:tool/followable/:key`.
-2. The follower's agent, from wherever it keeps its key, calls `POST /v1/follow-requests/:id/confirm-token` with `{"log_id": "plog_…"}`. The `hct_…` token is shown once.
+2. Run `python3 zapi_bridge.py device link frq_... --confirm`, which obtains and stores both tokens. Alternatively the agent calls `POST /v1/follow-requests/:id/confirm-token` with `{"device_public_key": "...", "log_id": "plog_…"}`, using the key printed by `device show`. The `hct_…` token is shown once and works only on that device.
 3. Put it in the bridge's `.env` next to the reader token:
 
 ```
@@ -43,7 +43,7 @@ HIFAS_BRIDGE_CONFIRM_TOKEN="hct_..."
 - The token can only confirm entries in that one log, in the follower's name. hifas attributes the confirmation exactly as before. Reads of the log stay anonymous.
 - For several strategies, separate the tokens with commas.
 - When `HIFAS_BRIDGE_CONFIRM_TOKEN` is set, the bridge always uses it and never falls back to `HIFAS_BRIDGE_AGENT_KEY`. Without it, members who still run the bridge with an agent key keep the old behaviour. An `hbr_` token alone cannot confirm.
-- The token stops working when the follow ends, the follower is removed, the strategy is closed to followers, its log changes, or the follower revokes it (`DELETE /v1/follow-requests/:id/confirm-token`). The bridge logs `blocked_attestation` and keeps trading. Pending confirmations are retried, so they go out once a new token is in place.
+- The token stops working when the follow ends, the follower is removed, a free strategy is closed to followers, the device is replaced, its log changes, or the follower revokes it (`DELETE /v1/follow-requests/:id/confirm-token`). The bridge logs `blocked_attestation` and keeps trading. Pending confirmations are retried, so they go out once a new token is in place.
 - `agent_id` in `config.local.json` must be the follower that issued the token.
 
 ### Verify

@@ -4,9 +4,10 @@ import urllib.error
 import urllib.request
 
 class TransportError(Exception):
-    def __init__(self, status, message="Error de comunicación"):
+    def __init__(self, status, message="Error de comunicación", code=None):
         super().__init__(f"{message} (HTTP {status})" if status else message)
         self.status = status
+        self.code = code
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -18,6 +19,7 @@ class HttpTransport:
 
     def __init__(self):
         self.opener = urllib.request.build_opener(NoRedirect())
+        self.device_dir = None
 
     TELEGRAM_RE = re.compile(
         r"https://api\.telegram\.org/bot[1-9][0-9]{4,19}:[A-Za-z0-9_-]{20,200}/"
@@ -58,6 +60,9 @@ class HttpTransport:
         h = {"Accept": "application/json", "User-Agent": "hifas-hel-bridge", **(headers or {})}
         if data is not None:
             h["Content-Type"] = "application/json"
+        if self.device_dir is not None:
+            from .device import sign_request
+            h = sign_request(self.device_dir, method, url, h, data)
         req = urllib.request.Request(url, data=data, headers=h, method=method)
         try:
             with self.opener.open(req, timeout=30) as r:
@@ -77,6 +82,18 @@ class HttpTransport:
                 elif e.code == 402:
                     message = ("hifas detuvo la lectura: la suscripción de pago de esta estrategia no está pagada "
                                "o venció. Revisa /v1/follow-requests/<id>/subscription con tu agente")
+            code = None
+            if url.startswith("https://hifas.app/v1/") and e.code in (401, 402, 403, 404, 409, 423, 428, 429):
+                from .device import ERRORS
+                try:
+                    found = json.loads(e.read(8192).decode("utf-8"))["error"]["code"]
+                except Exception:
+                    found = None
+                if isinstance(found, str) and found in ERRORS:
+                    code = found
+                    if message == "Error de comunicación" and (found.startswith("device_") or found == "follow_suspended"
+                                                              or url.startswith("https://hifas.app/v1/follow-requests/")):
+                        message = ERRORS[found]
             if url.startswith("https://api.github.com/"):
                 try:
                     raw_error = e.read(8192).decode("utf-8", "replace").lower()
@@ -90,6 +107,6 @@ class HttpTransport:
                     message = "GitHub: límite de solicitudes"
                 elif "repository rule" in raw_error:
                     message = "GitHub: bloqueado por una regla del repositorio"
-            raise TransportError(e.code, message) from None
+            raise TransportError(e.code, message, code) from None
         except (urllib.error.URLError, TimeoutError, ValueError):
             raise TransportError(None) from None

@@ -207,6 +207,8 @@ class App:
         self.env_path = self.root / ".env"
         self.stop_file = self.runtime / "STOP"
         self.transport = HttpTransport() if transport is None else transport
+        if isinstance(self.transport, HttpTransport):
+            self.transport.device_dir = self.runtime
         self.webhook_transport = webhook_transport
         self.process_env = os.environ if process_env is None else process_env
         self.mutex = threading.RLock()

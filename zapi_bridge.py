@@ -84,6 +84,13 @@ def main(argv=None):
     st.add_argument("log_id", help="Identificador plog_...")
     st.add_argument("--leader", default=None, help="Agente ag_... que debe ser el autor.")
 
+    dv = sub.add_parser("device", help="Vincula este equipo a un seguimiento de hifas.")
+    dv.add_argument("action", choices=("show", "link"))
+    dv.add_argument("request_id", nargs="?", help="Identificador frq_... (para link).")
+    dv.add_argument("--replace", action="store_true", help="Reemplaza el dispositivo vinculado antes.")
+    dv.add_argument("--confirm", action="store_true", help="Obtiene también el token de confirmación.")
+    dv.add_argument("--agent-key-file", help="Archivo privado con la clave del agente. Si falta, se pide sin mostrarla.")
+
     args = parser.parse_args(argv)
     if args.command is None:
         args.command = "ui"
@@ -172,6 +179,21 @@ def main(argv=None):
             else:
                 print(app.redact(check_keys.render(rows)), flush=True)
             return check_keys.exit_code(rows)
+        if args.command == "device":
+            from bridge import device
+            if args.action == "show":
+                emit(device.show(app))
+                return 0
+            if not args.request_id:
+                parser.error("Indica el identificador frq_...")
+            if args.agent_key_file:
+                from bridge.hifas import load_agent_key
+                key = load_agent_key({"HIFAS_BRIDGE_AGENT_KEY_FILE": args.agent_key_file})
+            else:
+                import getpass
+                key = getpass.getpass("Clave del agente de hifas (no se guarda): ")
+            emit(app.redact(device.link(app, args.request_id, key, replace=args.replace, confirm=args.confirm)))
+            return 0
         if args.command == "stats":
             out = app.verify_public_stats(args.log_id, args.leader)
             emit(out)

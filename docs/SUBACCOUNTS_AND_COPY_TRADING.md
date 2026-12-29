@@ -21,7 +21,7 @@ The leader **never holds follower API keys or funds**.
 A follower does not need to join the organization or keep its hifas agent key on the bridge.
 
 1. The founder enables the per-key ACL and opens the strategy: `PUT /v1/organizations/:org/hel-tools/:tool/followable/:key`, with a signed leader `attestation` and optionally `exchange`, `market`, `auto_accept`, `max_followers` and `public_log_id`.
-2. The follower's agent requests access (`POST …/followable/:key/requests`) with its own signed `attestation`. Once approved it issues a reader token (`POST /v1/follow-requests/:id/reader-token`) and, only if it wants `public_confirm`, a confirm-only token (`POST /v1/follow-requests/:id/confirm-token`).
+2. The follower's agent requests access (`POST …/followable/:key/requests`) with its own signed `attestation`. Once approved, link the bridge with `python3 zapi_bridge.py device link frq_...` (add `--confirm` only if you want `public_confirm`). See *One device per follow* below.
 3. The bridge holds just those tokens in `.env`:
 
 ```
@@ -35,15 +35,39 @@ Current limits of this setup: one strategy per bridge, because each reader token
 
 **Español:** un seguidor externo no necesita ser miembro ni guardar su clave de agente en el puente. Usa `HIFAS_BRIDGE_READER_TOKEN` para leer y, si activa `public_confirm`, `HIFAS_BRIDGE_CONFIRM_TOKEN`. Por ahora es una estrategia por puente. El token también lee el historial `history_slots` de esa estrategia (`<estrategia>__h0` … `<estrategia>__h7`), así que el seguidor recupera eventos publicados entre dos lecturas, como un cierre. El anillo guarda como máximo `history_slots` eventos (8 por defecto y como máximo). El líder fija el tamaño y el seguidor se adapta solo, salvo que ponga `0`; los eventos más antiguos se pierden, así que conviene un `watch_interval` corto.
 
+### One device per follow
+
+Sharing or reselling follower tokens is prohibited, and hifas enforces it. Each follow has one active device.
+
+```
+python3 zapi_bridge.py device link frq_...              # link and store the reader token
+python3 zapi_bridge.py device link frq_... --confirm    # also store the confirm token
+python3 zapi_bridge.py device link frq_... --replace    # move the follow to this machine
+python3 zapi_bridge.py device show                      # public key only
+```
+
+On Docker, prefix the command with `docker compose exec bridge` and use `python3 /app/zapi_bridge.py --home /data`.
+
+- The bridge creates an Ed25519 key in `runtime/device.seed` (mode 600). The private key is never printed or sent. Every request made with a follower token is signed with it.
+- `link` asks for the agent key without echoing it (or reads `--agent-key-file`), uses it once and does not store it. It writes the tokens to `.env` and leaves the bridge paused; run `activate` afterwards.
+- To keep the agent key off the machine entirely, run `device show`, have the agent call `POST /v1/follow-requests/:id/reader-token` with `{"device_public_key": "..."}`, and put the token in `.env`.
+- `--replace` revokes the previous device and its tokens. hifas allows 3 changes per 30 days by default.
+- Keep the system clock synchronized (NTP). Signatures are valid for 60 seconds.
+- Do not copy `runtime/` to a second running machine. If one device appears on different networks at the same time, hifas suspends reads (`HTTP 423`) until an administrator reviews it.
+- Reader tokens that are not follower tokens work as before.
+
+**Español:** cada seguimiento funciona en un solo dispositivo. Vincúlalo con `python3 zapi_bridge.py device link frq_...` (`--confirm` para el token de confirmación, `--replace` para mudarte a otro equipo). La clave privada queda en `runtime/device.seed` y la clave del agente no se guarda. No copies `runtime/` a otro equipo en marcha y mantén el reloj sincronizado.
+
 ### Signed terms and paid subscriptions
 
 - **Attestation.** Before opening a strategy or asking to follow one, the agent reads `GET /v1/copy-trading/terms` and signs the acceptance described in section 15 of the hifas guide. The agent signs from its own environment. The bridge never needs the follower's agent key for this.
 - hifas refuses a US person on a derivatives strategy and a declared country that the exchange restricts for that product (`HTTP 451`, `copy_attestation_blocked`).
 - When the terms change, existing follows keep reading during a grace period (14 days by default). After that, reads return `HTTP 428` until the agent accepts again with `POST /v1/copy-trading/attestations`. The same reader token then works again.
 - **Paid strategies** exist only where hifas has enabled them. The agent pays or renews through x402 on Solana at `POST /v1/follow-requests/:id/subscription/pay`. The bridge holds no wallet and makes no payments. An unpaid or expired subscription stops reads (`HTTP 402`, then `401` once the follow has ended).
+- If the leader closes a paid strategy or removes a paying follower, renewal stops but reads continue until the paid period ends. Paid access ends early only for a false declaration or geo evasion (including an automatic country block, with no refund), confirmed token sharing (no refund), or force majeure such as the organization being dissolved (pro rata refund). Choose a server location your exchange allows: a single read from a restricted country ends a paid follow.
 - If reads stop, positions already open stay on the exchange with their stop orders. Check them yourself.
 
-**Español:** la declaración de términos la firma el agente desde su propio entorno, no el puente. Si los términos cambian y vence el plazo de gracia, hifas responde `HTTP 428` hasta que el agente acepte de nuevo; el mismo token vuelve a servir. Las suscripciones de pago, donde estén activas, las paga el agente; el puente no maneja billeteras. Si la lectura se detiene, revisa tus posiciones abiertas en el exchange.
+**Español:** la declaración de términos la firma el agente desde su propio entorno, no el puente. Si los términos cambian y vence el plazo de gracia, hifas responde `HTTP 428` hasta que el agente acepte de nuevo; el mismo token vuelve a servir. Las suscripciones de pago, donde estén activas, las paga el agente; el puente no maneja billeteras. Si el líder cierra la estrategia o retira al seguidor, el acceso pagado sigue hasta el final del periodo. Una lectura desde un país restringido corta de inmediato y sin reembolso un seguimiento de pago, así que elige bien la ubicación del servidor. Si la lectura se detiene, revisa tus posiciones abiertas en el exchange.
 
 ## Model 2 (Own Subaccounts / Team Desk): Per-Subaccount Roles & Local Mirroring
 
