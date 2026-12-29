@@ -35,8 +35,8 @@ MIRROR_STRATEGY_KEYS = {
     "max_equity_pct", "history_slots",
 }
 
-SPOT_ADAPTERS = {"binance_spot", "kraken_spot"}
-FUTURES_ADAPTERS = {"binance_futures", "kraken_futures"}
+SPOT_ADAPTERS = {"binance_spot", "kraken_spot", "bybit_spot", "kucoin_spot", "coinbase_spot"}
+FUTURES_ADAPTERS = {"binance_futures", "kraken_futures", "bybit_futures", "kucoin_futures"}
 
 
 def valid_agent(value):

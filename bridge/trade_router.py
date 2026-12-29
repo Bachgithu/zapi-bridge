@@ -470,6 +470,8 @@ def compose(cfg, payload, clock=None):
                 warnings.append(f"trailing: {c['trailing']} ({kind})")
             if ev["trailing"].get("activation_price") and not c["trailing_activation"]:
                 warnings.append(f"trailing.activation_price: N/A ({kind})")
+        if c.get("no_oco") and ev.get("take_profits") and ev.get("stop_loss"):
+            warnings.append(f"stop_loss + take_profits: N/A ({kind})")
         if ev.get("sl_mode") == "close_position" and not c["close_position"]:
             warnings.append(f"closePosition: N/A ({kind})")
     wire = T.encode(ev)

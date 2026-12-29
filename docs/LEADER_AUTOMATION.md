@@ -39,6 +39,9 @@ The watcher only reads the account. It never places, changes or cancels orders.
 | Binance Spot | WebSocket API `userDataStream.subscribe.signature` (`executionReport`) | openOrders, allOrders | OCO legs are read as SL and TP. |
 | Kraken Spot | WebSocket v2 `executions` | OpenOrders, ClosedOrders | Margin trades are ignored. |
 | Kraken Futures | WebSocket v1 `fills`, `open_orders` | fills, openorders, openpositions | Linear `PF_` contracts only. Kraken retires this API on 1 March 2027. |
+| Bybit Spot and Futures | V5 private `order.spot` / `order.linear` | order realtime and history, positions | One-way mode only. |
+| KuCoin Spot and Futures | Private stream (bullet-private token): orders and stop orders | orders, stop orders, positions | Classic accounts, One-way mode. |
+| Coinbase Spot | `user` channel | historical orders | Brackets are read as SL and TP. |
 
 If the stream fails the watcher polls REST and keeps retrying the stream. While streaming it also reconciles over REST every 30 s.
 
@@ -134,7 +137,7 @@ HEL keeps only the latest event per key. The leader also writes each event to a 
 
 ## Resumen en español
 
-- **Copia automática:** el puente lee tu cuenta de Binance o Kraken y publica aperturas, cambios de SL/TP y cierres. Espera hasta 10 s el SL; sin SL no publica.
+- **Copia automática:** el puente lee tu cuenta de Binance, Kraken, Bybit, KuCoin o Coinbase y publica aperturas, cambios de SL/TP y cierres. Espera hasta 10 s el SL; sin SL no publica.
 - **Tamaño espejo:** `mirror_leader` usa el mismo % de riesgo (o de margen) que el líder.
 - **Señales:** webhook de TradingView y API local firmada con HMAC. Por defecto también se ejecutan en tu propia cuenta (`execute_on_leader`); si tu entrada falla, no se publica. Sin SL se rechazan salvo `publish_without_stop`.
 - **Historial público:** `public_stats` publica las estadísticas en hifas. Ver VERIFIED_STATS.md.

@@ -105,6 +105,21 @@ class TradingUITests(unittest.TestCase):
             self.assertIn("Perfiles de trading", await text())
         self.run_browser(go)
 
+    def test_more_exchanges_offered(self):
+        async def go(cdp):
+            await self.wait_for(cdp, "!!document.getElementById('secret-coinbase_secret')")
+            self.assertTrue(await cdp.js("!!document.getElementById('secret-kucoin_passphrase')"))
+            c = json.loads(await cdp.js("JSON.stringify(collect())"))
+            self.assertNotIn("servicio_coinbase_spot", c["service_adapters"])
+            self.panel.app.save_config(c)
+            out = await cdp.js("""(() => { const b = document.createElement('div');
+              showExchangeAccount(b, 'bybit_spot', {ok:true, can_trade:true, dangerous:['Wallet.Withdraw'],
+                warnings:['DANGER'], balances:[{asset:'USDT', balance:'5', available:'5'}]});
+              return b.className + b.textContent; })()""")
+            self.assertIn("bad", out)
+            self.assertIn("USDT: 5", out)
+        self.run_browser(go)
+
     def test_limit_risk_disclosure_and_default_expiry(self):
         app = self.panel.app
         c = app.load_config()
@@ -225,7 +240,8 @@ class TradingUITests(unittest.TestCase):
             for name in ("Telegram", "GitHub"):
                 self.assertIn(name, s)
                 self.assertNotIn(name, x)
-            self.assertNotIn("Bybit", x)
+            for name in ("Bybit", "KuCoin", "Coinbase"):
+                self.assertIn(name, x)
             await click('[data-tab="trading"]')
             i = f"{STRAT}-follower_self"
             await self.wait_for(cdp, f"!!document.getElementById('cc-stop-{i}')")

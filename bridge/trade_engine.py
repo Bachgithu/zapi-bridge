@@ -245,6 +245,16 @@ class TradeEngine:
                 self._unsupported(spec, "margin_mode", "el modo de margen solo existe en futuros")
             if spec.get("take_profits") and spec.get("stop_loss") and not caps.get("oco_allowed", True):
                 self._unsupported(spec, "oco", "el par no admite órdenes OCO", False)
+            if spec.get("take_profits") and spec.get("stop_loss") and caps.get("no_oco"):
+                # Followers still exit when the leader's take profit fills.
+                if self.g.get("_follower"):
+                    spec.pop("take_profits")
+                    spec["auto_breakeven"] = 0
+                    self.notes.append("take profit omitidos: este exchange no combina SL y TP en spot; se mantiene el stop")
+                else:
+                    self._unsupported(spec, "take_profits", "este exchange no combina stop loss y take profit en spot "
+                                      "(usa on_unsupported=skip para conservar solo el stop)")
+                    spec["auto_breakeven"] = 0
         if spec.get("sl_mode") == "close_position" and not caps["close_position"]:
             self._unsupported(spec, "sl_mode", "closePosition solo existe en Binance Futuros")
         if spec.get("trigger_type") and spec["trigger_type"] not in caps["triggers"]:
@@ -502,6 +512,21 @@ class TradeEngine:
             entry, entry_deadline = self._slippage(spec, live, tick)
         sl, tps = self._levels(side, entry, spec.get("stop_loss"), spec.get("take_profits") or [], tick)
         self._check_caps(spec, caps, entry)
+        if caps.get("no_oco") and not spec.get("take_profits"):
+            tps = []
+        if caps.get("force_close_position"):
+            if spec.get("sl_mode") == "reduce_only":
+                self._unsupported(spec, "sl_mode", "el stop loss de este exchange cierra toda la posición (close_position)")
+            spec["sl_mode"] = "close_position"
+        if spec.get("margin_mode") and hasattr(self.v, "margin_problem") and not self.v.simulated:
+            try:
+                why = self.v.margin_problem(spec["margin_mode"])
+            except Rejected as e:
+                deny("blocked_margin_setup", f"No se pudo leer el modo de margen: {e}")
+            if why:
+                if self.g.get("allowed_margin_modes"):
+                    deny("blocked_margin_setup", f"No se pudo configurar el margen: {why}")
+                self._unsupported(spec, "margin_mode", why)
         allowed = self.g.get("allowed_trigger_types")
         if allowed and spec["trigger_type"] not in allowed:
             deny("blocked_follower_guard", f"trigger_type={spec['trigger_type']} no está permitido localmente.")
@@ -521,7 +546,9 @@ class TradeEngine:
             mode = spec.get("margin_mode") or caps["default_margin"]
             spec.update(leverage=lev, margin_mode=mode)
             try:
-                self.v.setup_margin(sym, mode, lev)
+                used = self.v.setup_margin(sym, mode, lev)
+                if not mode and isinstance(used, str):
+                    spec["margin_mode"] = used
             except Rejected as e:
                 deny("blocked_margin_setup", f"No se pudo configurar margen/apalancamiento: {e}")
         # Preparation may have crossed the deadline: never send a late entry.
@@ -915,6 +942,10 @@ class TradeEngine:
     def _rebuild_spot(self, t, fields, spec_fields):
         if t["spec"].get("trailing") and "trailing" in spec_fields and not spec_fields["trailing"] and "sl" in fields:
             self.notes.append("en spot el stop fijo sustituye al trailing")
+        if t["caps"].get("no_oco") and fields.get("sl") and t["tps"]:
+            fields = {**fields, "tps": [], "split_total": "0"}
+            spec_fields = {**spec_fields, "take_profits": []}
+            self.notes.append("take profit retirados para colocar el stop loss")
         if self._cancel_all(t):
             return self._emergency(t, "no se pudieron reemplazar las protecciones")
         t.update(fields)
@@ -929,6 +960,9 @@ class TradeEngine:
     def _do_modify_tp(self, ev):
         t = self._target(ev)
         self._need_protection()
+        if t["caps"].get("no_oco") and t["sl"]:
+            deny("skipped_no_tp" if self.g.get("_follower") else "blocked_unsupported",
+                 f"{self.v.kind}: no combina stop loss y take profit en spot.")
         ref, tick, side = self._ref_price(t), self._tick(t), t["side"]
         total = t["split_total"]
         if "tp_index" in ev:
@@ -1082,6 +1116,8 @@ class TradeEngine:
             qty = min(qty, self._sellable(t))
             o = self._exit(t, qty, "close") if qty > 0 else None
         except Rejected as e:
+            if t["caps"].get("release_to_close") and self._live(t):
+                return self._close_released(t, qty, pct)
             if self.market == "spot":
                 r = self._reprotect(t)
                 if r:
@@ -1104,6 +1140,27 @@ class TradeEngine:
             return {**r, **res} if r else self._result(t, "applied", **res)
         r = self._resize(t)
         return {**r, **res} if r else self._result(t, "applied", **res)
+
+    def _close_released(self, t, qty, pct):
+        """Venues that count resting protections against a new reduce order: free them, close, protect again."""
+        if self._cancel_all(t):
+            return self._emergency(t, "no se pudieron liberar las protecciones")
+        try:
+            qty = min(qty, self._sellable(t))
+            o = self._exit(t, qty, "close2") if qty > 0 else None
+        except Rejected as e:
+            return self._reprotect(t) or self._result(t, "blocked_exchange_rejected",
+                                                      reason=f"Cierre rechazado; la protección sigue activa: {e}")
+        except Exception as e:
+            t["status"] = "uncertain"
+            self.store.save(t)
+            return self._result(t, "blocked_uncertain", reason=f"Resultado del cierre incierto; se reconciliará: {e}")
+        res = {"quantity": o["filled"] if o else "0", "mode": "proportional_close", "close_pct": float(pct),
+               "external_id": o["cid"] if o else None}
+        if self._flat(t):
+            self._finish(t)
+            return self._result(t, "applied", reason="Posición cerrada y protecciones canceladas.", **res)
+        return {**(self._reprotect(t) or self._result(t, "applied")), **res}
 
     def _resize(self, t, stop_too=True):
         rem = self._sellable(t)

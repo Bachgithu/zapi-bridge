@@ -22,7 +22,7 @@ For managing your own multiple exchange subaccounts or a multi-trader desk:
 
 - Set `owner_agent_id` (full permissions across all subaccounts).
 - Define `subaccounts` in `config.local.json`:
-  - `credential_prefix` (e.g. `SUB_CLIENT_A`): reads `SUB_CLIENT_A_BINANCE_API_KEY` / `SUB_CLIENT_A_BINANCE_API_SECRET` from `.env`. **Fail-closed**: never falls back to global keys.
+  - `credential_prefix` (e.g. `SUB_CLIENT_A`): reads `SUB_CLIENT_A_BINANCE_API_KEY` / `SUB_CLIENT_A_BINANCE_API_SECRET` from `.env`. **Fail-closed**: never falls back to global keys. The same applies to `_BYBIT_`, `_KUCOIN_` (plus `_API_PASSPHRASE`) and `_COINBASE_`.
   - `agents`: unlimited `ag_...` entries with `role: "reader"` (read-only) or `role: "trader"` scoped by `markets` (`spot`/`futures`), `allowed_symbols`, `allowed_sides`, `max_notional_usdt`, `max_leverage`, `allowed_actions`, `max_risk_pct`, `require_stop_loss`.
   - `approval_rule`: configurable `min_approvals` (1, 2, 3-of-5, etc.), `require_owner`, `owner_bypass`.
   - `mirror_strategies`: optional local fan-out with `risk_pct` / `equity_pct` and per-subaccount rate limits (`rate_limit_scope: "per_subaccount"`).
@@ -32,7 +32,7 @@ For managing your own multiple exchange subaccounts or a multi-trader desk:
 
 `GET /api/hifas-acl-export` creates one entry per service and agent. The founder applies the JSON with `PUT /v1/organizations/:org/hel-tools/:tool/acl`. Export and apply it again after changing permissions; upgrading the bridge does not change an ACL already stored in hifas.
 
-Every trader entry on a trading service includes `key_market`: `"spot"` or `"futures"`, taken from that service's adapter (Binance or Kraken). A mirror strategy key takes the market of its target accounts; if those targets use different markets, `key_market` is omitted for that shared key. Bridge events in `zt1` format do not carry a market, so hifas uses `key_market`. Reader entries remain read-only.
+Every trader entry on a trading service includes `key_market`: `"spot"` or `"futures"`, taken from that service's adapter (Binance, Kraken, Bybit, KuCoin or Coinbase). A mirror strategy key takes the market of its target accounts; if those targets use different markets, `key_market` is omitted for that shared key. Bridge events in `zt1` format do not carry a market, so hifas uses `key_market`. Reader entries remain read-only.
 
 The export also includes the restrictions configured on each trader:
 

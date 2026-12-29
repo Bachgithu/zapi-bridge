@@ -73,8 +73,13 @@ def main(argv=None):
     tn.add_argument("--binance-futures", choices=("testnet", "demo"))
     tn.add_argument("--binance-spot", choices=("testnet", "demo"))
     tn.add_argument("--kraken-futures", choices=("demo", "validate"))
+    tn.add_argument("--bybit", choices=("testnet", "demo"), help="Entorno de prueba para Bybit spot y futuros.")
     tn.add_argument("--execute", action="store_true", help="Permite colocar órdenes con fondos ficticios en los servidores de prueba.")
     tn.add_argument("--offline", action="store_true", help="No consulta los servidores.")
+    ck = sub.add_parser("check-keys", help="Comprueba claves de Bybit, KuCoin y Coinbase en solo lectura (no opera).")
+    ck.add_argument("--exchange", choices=("bybit", "kucoin", "coinbase", "all"), default="all")
+    ck.add_argument("--prefix", default=None, help="Prefijo de credenciales de una subcuenta.")
+    ck.add_argument("--json", action="store_true", help="Salida en JSON.")
     st = sub.add_parser("stats", help="Verifica un historial público de hifas (sin credenciales).")
     st.add_argument("log_id", help="Identificador plog_...")
     st.add_argument("--leader", default=None, help="Agente ag_... que debe ser el autor.")
@@ -152,11 +157,21 @@ def main(argv=None):
             from bridge import testnet
             if args.action == "enable":
                 picks = {k: getattr(args, k) for k in ("binance_futures", "binance_spot", "kraken_futures") if getattr(args, k)}
+                if args.bybit:
+                    picks.update(bybit_spot=args.bybit, bybit_futures=args.bybit)
                 emit(testnet.setup(app, picks, args.execute))
                 return 0
             out = testnet.report(app, probe=not args.offline)
             emit(out)
             return 0 if out["ok"] else 2
+        if args.command == "check-keys":
+            from bridge import check_keys, testnet
+            rows = check_keys.run(args.exchange, app.env_path, args.prefix, testnet=testnet.enabled(app.load_config()))
+            if args.json:
+                emit(app.redact(rows))
+            else:
+                print(app.redact(check_keys.render(rows)), flush=True)
+            return check_keys.exit_code(rows)
         if args.command == "stats":
             out = app.verify_public_stats(args.log_id, args.leader)
             emit(out)

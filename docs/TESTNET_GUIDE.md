@@ -17,6 +17,10 @@ The bridge has only been tested against simulated exchanges. Run this guide befo
 | Kraken Futures | `demo` (default) | `https://demo-futures.kraken.com` | `wss://demo-futures.kraken.com/ws/v1` |
 | Kraken Futures | `validate` | `https://futures.kraken.com`, validation only | read only |
 | Kraken Spot | `validate` | `https://api.kraken.com`, `validate=true` only | read only |
+| Bybit Spot and Futures | `testnet` (default) | `https://api-testnet.bybit.com` | `wss://stream-testnet.bybit.com/v5/private` |
+| Bybit Spot and Futures | `demo` | `https://api-demo.bybit.com` | `wss://stream-demo.bybit.com/v5/private` |
+| KuCoin Spot and Futures | `validate` | production, `/test` endpoints only | read only |
+| Coinbase Spot | `validate` | production, `/orders/preview` only | read only |
 
 - Binance moved its futures testnet to **Demo Trading**. The old `testnet.binancefuture.com` API still answers, but the website redirects to `demo.binance.com` and Binance now documents `demo-fapi.binance.com`.
 - **Kraken decommissioned `demo-futures.kraken.com`.** Its replacement is only for qualified clients through Kraken's API team. The setting remains, but use `validate` for now.
@@ -209,6 +213,7 @@ Delete the demo API keys. Do not carry this configuration or `runtime/` over to 
 
 - **Binance Spot:** use `servicio_binance` with `"adapter": "binance_spot"` (no `max_leverage`), `BINANCE_API_KEY` / `BINANCE_API_SECRET` and `--binance-spot demo`. `testnet.binance.vision` has no trading screen, so manual auto-copy needs `demo` or orders sent by API. Long only.
 - **Kraken:** use `servicio_kraken_spot` (`allowed_pairs`) or `servicio_kraken_futures` with `max_notional_usd`, and `--kraken-futures validate`. These use real keys against production, but orders are only validated. The watcher reads real trades there, so keep followers on a testnet.
+- **Bybit, KuCoin, Coinbase:** use `servicio_bybit_futures` and the other services from `config.example.json`. `--bybit demo` picks Bybit Demo Trading. KuCoin has no sandbox and Coinbase's is static, so they only validate.
 
 ## Troubleshooting
 

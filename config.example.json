@@ -79,6 +79,31 @@
       "allowed_agents": [],
       "require_dual_approval": false,
       "approver_agents": []
+    },
+    "servicio_bybit_spot": {
+      "allowed_agents": [],
+      "require_dual_approval": false,
+      "approver_agents": []
+    },
+    "servicio_bybit_futures": {
+      "allowed_agents": [],
+      "require_dual_approval": false,
+      "approver_agents": []
+    },
+    "servicio_kucoin_spot": {
+      "allowed_agents": [],
+      "require_dual_approval": false,
+      "approver_agents": []
+    },
+    "servicio_kucoin_futures": {
+      "allowed_agents": [],
+      "require_dual_approval": false,
+      "approver_agents": []
+    },
+    "servicio_coinbase_spot": {
+      "allowed_agents": [],
+      "require_dual_approval": false,
+      "approver_agents": []
     }
   },
   "service_adapters": {
@@ -165,6 +190,93 @@
       ],
       "max_notional_usd": 15,
       "max_leverage": 3,
+      "test_mode": true
+    },
+    "servicio_bybit_spot": {
+      "adapter": "bybit_spot",
+      "allowed_symbols": [
+        "BTCUSDT",
+        "ETHUSDT"
+      ],
+      "allowed_sides": [
+        "BUY",
+        "SELL"
+      ],
+      "allowed_order_types": [
+        "MARKET",
+        "LIMIT"
+      ],
+      "max_notional_usdt": 15,
+      "test_mode": true
+    },
+    "servicio_bybit_futures": {
+      "adapter": "bybit_futures",
+      "allowed_symbols": [
+        "ETHUSDT"
+      ],
+      "allowed_sides": [
+        "BUY",
+        "SELL"
+      ],
+      "allowed_order_types": [
+        "MARKET",
+        "LIMIT"
+      ],
+      "max_notional_usdt": 25,
+      "max_leverage": 2,
+      "allow_reduce_only": true,
+      "test_mode": true
+    },
+    "servicio_kucoin_spot": {
+      "adapter": "kucoin_spot",
+      "allowed_symbols": [
+        "BTCUSDT",
+        "ETHUSDT"
+      ],
+      "allowed_sides": [
+        "BUY",
+        "SELL"
+      ],
+      "allowed_order_types": [
+        "MARKET",
+        "LIMIT"
+      ],
+      "max_notional_usdt": 15,
+      "test_mode": true
+    },
+    "servicio_kucoin_futures": {
+      "adapter": "kucoin_futures",
+      "allowed_symbols": [
+        "ETHUSDT"
+      ],
+      "allowed_sides": [
+        "BUY",
+        "SELL"
+      ],
+      "allowed_order_types": [
+        "MARKET",
+        "LIMIT"
+      ],
+      "max_notional_usdt": 25,
+      "max_leverage": 2,
+      "allow_reduce_only": true,
+      "test_mode": true
+    },
+    "servicio_coinbase_spot": {
+      "adapter": "coinbase_spot",
+      "allowed_symbols": [
+        "BTCUSD",
+        "ETHUSD"
+      ],
+      "allowed_sides": [
+        "BUY",
+        "SELL"
+      ],
+      "allowed_order_types": [
+        "MARKET",
+        "LIMIT"
+      ],
+      "max_notional_usdt": 15,
       "test_mode": true
     }
   }

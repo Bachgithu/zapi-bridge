@@ -92,10 +92,13 @@ Crea en cada exchange una clave API **nueva** para el puente. Nunca reutilices u
 |---|---|---|
 | Binance | Perfil → Gestión de API → crear o editar la clave → *Editar restricciones* | Activa *Lectura* y los permisos de trading que necesites (*Spot y Margin*, *Futuros*). Deja apagados *Retiros* y *Transferencia universal*. Elige *Restringir el acceso solo a IP de confianza* y agrega la IP del VPS. |
 | Kraken | Ajustes → API → crear o editar la clave | Da solo permisos de consulta y de crear, modificar, cancelar o cerrar órdenes. **No** des permiso de retirar fondos ni de depósitos o transferencias. Agrega la IP del VPS a la lista de IP permitidas de la clave si aparece en sus ajustes. Las claves de Kraken Futures se gestionan aparte, en la cuenta de futuros. |
-| Bybit | Cuenta → API → crear clave | Permiso de lectura y escritura limitado a trading, **sin** permiso de billetera o retiros, y restringida a la IP del VPS. |
-| KuCoin | Cuenta → Gestión de API → crear API | Solo permisos *General* y *Trade*, **nunca** *Transfer*. Pon la IP del VPS en la lista de IP permitidas. KuCoin pide además una frase (passphrase) de la API; va en `.env` junto con la clave. |
+| Bybit | Cuenta → API → crear clave | Clave generada por el sistema, lectura y escritura solo con los permisos de trading unificado que necesites. **Sin** permisos de activos, billetera ni retiros. Elige que solo las IP autorizadas puedan acceder y agrega la IP del VPS. |
+| KuCoin | Cuenta → Gestión de API → crear API | Solo *General* y *Spot* o *Futures*, **nunca** *Transfer* ni retiros. Restringe la clave a IP de confianza con la IP del VPS. La passphrase va en `KUCOIN_API_PASSPHRASE`. |
+| Coinbase | Portal CDP → Secret API Keys → crear clave | Algoritmo **ECDSA**, permisos *View* y *Trade*, **nunca** *Transfer*. Agrega la IP del VPS en *IP allowlist*. |
 
-Las pantallas de los exchanges cambian con el tiempo; la regla es la misma: solo trading, sin retiros, IP permitida = IP del VPS. Los adaptadores de Bybit y KuCoin no forman parte de esta versión; aparecen aquí para que la clave esté lista cuando lleguen.
+Las pantallas de los exchanges cambian con el tiempo; la regla es la misma: solo trading, sin retiros, IP permitida = IP del VPS.
+
+Bybit y KuCoin bloquean algunas regiones, entre ellas Estados Unidos; elige una ubicación que tu exchange permita. Después comprueba las claves desde el servidor: `docker compose exec bridge python3 /app/zapi_bridge.py --home /data check-keys --exchange all`.
 
 **Permisos de `.env`.** Solo su dueño debe poder leer el archivo:
 

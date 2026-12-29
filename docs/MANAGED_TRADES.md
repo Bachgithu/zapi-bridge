@@ -19,6 +19,13 @@ The target service's own limits (`allowed_symbols`, sides, order types, max noti
 | Kraken Futures (PF_) | mkt, lmt, ioc, fok, post | `stp` / `take_profit`, reduce-only | mark, last, index | isolated, cross | 0.1–50%, no activation |
 | Binance Spot | MARKET, LIMIT GTC/IOC/FOK, LIMIT_MAKER | One OCO per TP slice, plain stop for the rest | last | n/a | per pair, no activation |
 | Kraken Spot | market, limit GTC/IOC/FOK, post | One OCO group (`AddGroup`) per TP slice | last, index | n/a | 0.1–20%, no activation |
+| Bybit Futures | MARKET, LIMIT GTC/IOC/FOK, PostOnly | Conditional market orders, reduce-only | last, mark, index | isolated, cross (account-wide) | n/a |
+| Bybit Spot | MARKET, LIMIT GTC/IOC/FOK, PostOnly | `tpslOrder`: SL or TP, not both | last | n/a | n/a |
+| KuCoin Futures | market, limit GTC/IOC, post-only | `closeOrder` stop and reduce-only TP stops | last, mark, index | isolated, cross | n/a |
+| KuCoin Spot | market, limit GTC/IOC/FOK, post-only | Stop order: SL or TP, not both | last | n/a | n/a |
+| Coinbase Spot | market, limit GTC/IOC/FOK, post-only | Bracket per TP slice; stop-limit for a lone stop | last | n/a | n/a |
+
+Details for Bybit, KuCoin and Coinbase: [BYBIT_KUCOIN_COINBASE.md](BYBIT_KUCOIN_COINBASE.md).
 
 An unsupported option explicitly set on an order rejects it (`blocked_unsupported`) unless `on_unsupported: "skip"`. Options inherited from a profile are skipped with a note. Locally forced options are never skipped.
 
@@ -143,5 +150,5 @@ The bridge waits `watch_interval` after finishing each cycle, so processing time
 - Fills, auto-breakeven and cleanup are processed on each watch cycle (30 s by default, minimum 10 s). See [Known risk](#known-risk-limit-entries-can-be-without-a-stop-loss).
 - HEL keeps only the latest event per key. If two events are published between polls the first is missed and `blocked_gap` is logged. Space events out.
 - A newly subscribed follower executes the event currently on the key only if it has not expired.
-- One managed trade per service and symbol. Binance Futures needs One-way mode. Spot is long only; on spot a trailing stop replaces the fixed stop.
-- Test mode validates with the exchanges' test endpoints (Kraken Futures only checks credentials) and keeps a paper position that must be closed manually.
+- One managed trade per service and symbol. Binance, Bybit and KuCoin futures need One-way mode. Spot is long only; on spot a trailing stop replaces the fixed stop.
+- Test mode validates with the exchanges' test endpoints (Kraken Futures and Bybit only check credentials) and keeps a paper position that must be closed manually.

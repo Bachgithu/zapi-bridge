@@ -8,6 +8,9 @@ from urllib.parse import urlsplit
 from .bind import bind_host
 from .security import Blocked, deny
 from .transport import TransportError
+from .exchanges import MORE_KINDS
+
+MORE_TEST_PATHS = {f"/api/{k.replace('_', '-')}/test-account": k for k in MORE_KINDS}
 
 ASSETS = Path(__file__).resolve().parent / "web"
 
@@ -208,12 +211,12 @@ class Handler(BaseHTTPRequestHandler):
                 app.set_exchange_url(data.get("adapter"), data.get("base_url"))
                 result = {"ok": True}
             elif path in ("/api/binance-futures/test-account", "/api/kraken-spot/test-account",
-                          "/api/kraken-futures/test-account"):
+                          "/api/kraken-futures/test-account", *MORE_TEST_PATHS):
                 if set(data) - {"service"}:
                     deny("blocked_allowlist", "Solicitud de prueba de conexión no válida.")
                 adapter = {"/api/binance-futures/test-account": "binance_futures",
                            "/api/kraken-spot/test-account": "kraken_spot",
-                           "/api/kraken-futures/test-account": "kraken_futures"}[path]
+                           "/api/kraken-futures/test-account": "kraken_futures", **MORE_TEST_PATHS}[path]
                 result = app.test_exchange_account(adapter)
             elif path == "/api/binance/test-account":
                 if set(data) - {"service"}:

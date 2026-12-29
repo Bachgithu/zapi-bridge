@@ -268,7 +268,8 @@ def production(env_id):
     host = env_id.partition("@")[2].lower().replace("https://", "").split("/")[0].split(":")[0]
     return host in ("fapi.binance.com", "api.binance.com", "api1.binance.com", "api2.binance.com",
                     "api3.binance.com", "api4.binance.com", "api-gcp.binance.com", "api.kraken.com",
-                    "futures.kraken.com")
+                    "futures.kraken.com", "api.bybit.com", "api.bytick.com", "api.kucoin.com",
+                    "api-futures.kucoin.com", "api.coinbase.com")
 
 
 def encode_attestations(items):

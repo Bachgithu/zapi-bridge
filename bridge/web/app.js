@@ -366,6 +366,40 @@ const EXCHANGES = {
   hint:["Se recomienda doble aprobación. lmt usa size y limitPrice; mkt requiere notional_usd. En modo prueba se validan los límites y la autenticación firmada (GET accounts) sin enviar la orden. Con Demo Futures y test_mode=false se envían órdenes con fondos de demostración.",
         "Dual approval is recommended. lmt uses size and limitPrice; mkt requires notional_usd. In test mode the limits and signed authentication (GET accounts) are checked without sending the order. With Demo Futures and test_mode=false, orders use demo funds."]}
 };
+const MORE_EXCHANGES = {
+ bybit_spot:["Bybit Spot","Bybit Spot","BYBIT_BASE_URL","https://api.bybit.com","bybit","Bybit",
+  "Cuenta unificada (V5). Stop o take profit en el exchange; no se combinan ambos en spot. Sin endpoint de prueba: en modo prueba la validación es local.",
+  "Unified account (V5). Stop or take profit on the exchange; spot cannot combine both. No test endpoint: test mode validates locally."],
+ bybit_futures:["Bybit Futuros","Bybit Futures","BYBIT_BASE_URL","https://api.bybit.com","bybit","Bybit",
+  "Perpetuos USDT en modo One-way. Usa las mismas claves que Bybit Spot. El modo de margen es de toda la cuenta; si no se pide uno, se conserva el actual.",
+  "USDT perpetuals in One-way mode. Shares keys with Bybit Spot. Margin mode is account-wide; the current one is kept unless one is requested."],
+ kucoin_spot:["KuCoin Spot","KuCoin Spot","KUCOIN_BASE_URL","https://api.kucoin.com","kucoin","KuCoin",
+  "Cuenta clásica. Escribe los pares sin guion (BTCUSDT). Stop o take profit en el exchange; no se combinan ambos en spot.",
+  "Classic account. Write pairs without a dash (BTCUSDT). Stop or take profit on the exchange; spot cannot combine both."],
+ kucoin_futures:["KuCoin Futuros","KuCoin Futures","KUCOIN_FUTURES_BASE_URL","https://api-futures.kucoin.com","kucoin","KuCoin",
+  "Perpetuos USDT en modo One-way (BTCUSDT = XBTUSDTM). La cantidad va en el activo base. El stop cierra toda la posición.",
+  "USDT perpetuals in One-way mode (BTCUSDT = XBTUSDTM). Quantity is in the base asset. The stop closes the whole position."],
+ coinbase_spot:["Coinbase Spot","Coinbase Spot","COINBASE_BASE_URL","https://api.coinbase.com","coinbase","Coinbase",
+  "Solo spot. Clave CDP con algoritmo ECDSA; pega la clave privada PEM completa. Pares sin guion (BTCUSD, BTCUSDC). SL+TP usa una orden bracket.",
+  "Spot only. CDP key with the ECDSA algorithm; paste the whole PEM private key. Pairs without a dash (BTCUSD, BTCUSDC). SL+TP uses a bracket order."]
+};
+for (const [k,[es,en,server,def,fam,brand,hes,hen]] of Object.entries(MORE_EXCHANGES)) {
+ const fut = k.endsWith("_futures"), cb = fam === "coinbase";
+ ADAPTER_FIELDS[k] = (fut ? ADAPTER_FIELDS.binance_futures : ADAPTER_FIELDS.binance).map(f => ({...f,
+  ...(f.k === "test_mode" ? {es:"Modo de prueba: solo validar órdenes", en:"Test mode: only validate orders"} : {}),
+  ...(cb && f.k === "allowed_symbols" ? {es:"Pares permitidos (USD, USDC, USDT)", en:"Allowed pairs (USD, USDC, USDT)", ph:"BTCUSD, ETHUSD"} : {}),
+  ...(cb && f.k === "max_notional_usdt" ? {es:"Máximo por orden (USD)", en:"Maximum per order (USD)"} : {})}));
+ const sec = [[fam+"_key", cb ? "Coinbase API Key name" : brand+" API Key"], [fam+"_secret", cb ? "Coinbase private key (ECDSA PEM)" : brand+" API Secret"]];
+ if (fam === "kucoin") sec.push(["kucoin_passphrase","KuCoin API Passphrase"]);
+ if (k === "kucoin_futures") sec.push(["kucoin_futures_key","KuCoin Futures API Key"],["kucoin_futures_secret","KuCoin Futures API Secret"],["kucoin_futures_passphrase","KuCoin Futures Passphrase"]);
+ EXCHANGES[k] = {title:es+" ("+k+")", more:true,
+  desc:["Órdenes firmadas localmente con límites de riesgo.","Locally signed orders with risk limits."],
+  server, def, test:["Probar conexión / leer cuenta "+es,"Test "+en+" connection / read account"],
+  endpoint:"/api/"+k.replace("_","-")+"/test-account", name:[es,en],
+  testLabel:["MODO PRUEBA (sin órdenes)","TEST MODE (no orders)"],
+  demo:b => b.startsWith("https://api-testnet.bybit.com") || b.startsWith("https://api-demo.bybit.com"),
+  secrets:[...sec,["binance_proxy",null]], hint:[hes,hen]};
+}
 const EXCHANGE_KINDS = Object.keys(EXCHANGES);
 const exchangeAccountResults = {};
 function isNewService(s) { return s.adapter === "rest_api" || s.adapter === "binance_spot" || EXCHANGE_KINDS.includes(s.adapter); }
@@ -481,6 +515,12 @@ function showExchangeAccount(box, kind, out) {
      + " · " + L("PnL no realizado: ","Unrealized PnL: ") + (out.total_unrealized_profit ?? "—")
      + " · " + L("Posiciones abiertas: ","Open positions: ") + (out.open_positions_count ?? "—")}));
    for (const a of (out.nonzero_assets || [])) ul.append(el("li", {class:"mono", text:`${a.asset}: ${a.wallet_balance} (${L("disponible","available")} ${a.available_balance ?? "—"})`}));
+ } else if (EXCHANGES[kind].more) {
+   if ((out.dangerous || []).length) box.className = "binance-account full bad";
+   box.append(el("p", {class:"account-line", text:L("Conexión autenticada correctamente","Authenticated connection successful")
+     + (out.can_trade === undefined ? "" : " · canTrade: " + yes(out.can_trade))}));
+   for (const w of (out.warnings || [])) box.append(el("p", {class:"account-warning", text:w}));
+   for (const b of (out.balances || [])) ul.append(el("li", {class:"mono", text:b.asset+": "+b.balance+(b.available == null ? "" : " ("+L("disponible","available")+" "+b.available+")")}));
  } else if (kind === "kraken_spot") {
    box.append(el("p", {class:"account-line", text:L("Conexión autenticada correctamente","Authenticated connection successful")}));
    for (const b of (out.nonzero_balances || [])) ul.append(el("li", {class:"mono", text:`${b.asset}: ${b.balance}`}));
@@ -660,6 +700,12 @@ function syncCustomServices(c) {
    SERVICES.push({id,key:"custom-"+id,name:id,field:"main-"+id,icon:rest ? "webhook" : "binance",
      adapter:o.adapter,custom:true});
  }
+ // Offer the newer exchanges to configurations saved before they existed.
+ for (const k of Object.keys(MORE_EXCHANGES)) {
+   const id = "servicio_"+k;
+   if (!SERVICES.some(s => s.id === id || s.adapter === k))
+     SERVICES.push({id,key:"custom-"+id,name:id,field:"main-"+id,icon:"binance",adapter:k,custom:true,offered:true});
+ }
 }
 
 function collect() {
@@ -674,6 +720,7 @@ function collect() {
  c.service_policies = Object.fromEntries(Object.entries(c.service_policies || {}).filter(([id]) => !SERVICES.some(s => s.id === id)));
  for (const s of SERVICES) {
    const list = field => $("policy-"+field+"-"+s.key).value.split(",").map(x => x.trim()).filter(Boolean);
+   if (s.offered && !$("enable-"+s.key).checked) continue;
    c.service_policies[s.id] = {
      allowed_agents:list("allowed"),
      require_dual_approval:$("policy-dual-"+s.key).checked,
@@ -809,7 +856,7 @@ function renderForms() {
      } else if (EXCHANGES[s.adapter]) {
        for (const [key, title] of EXCHANGES[s.adapter].secrets) {
          if (key === "binance_proxy") card.append(secretControl(key, true, L("Proxy HTTP (opcional)","HTTP proxy (optional)")));
-         else if (key.startsWith("binance_futures")) card.append(secretControl(key, true, title + L(" (opcional)"," (optional)")));
+         else if (key.startsWith("binance_futures") || key.startsWith("kucoin_futures")) card.append(secretControl(key, true, title + L(" (opcional)"," (optional)")));
          else card.append(secretControl(key, false, title));
        }
      } else {
@@ -1125,7 +1172,8 @@ function trTranslateLabels() {
 }
 const trClone = o => JSON.parse(JSON.stringify(o));
 let trSig = "", trData = {trades:[], capabilities:{}}, trDraft = {}, trLast = 0;
-const trVenues = {binance_futures:"Binance Futures", binance_spot:"Binance Spot", kraken_futures:"Kraken Futures", kraken_spot:"Kraken Spot"};
+const trVenues = {binance_futures:"Binance Futures", binance_spot:"Binance Spot", kraken_futures:"Kraken Futures", kraken_spot:"Kraken Spot",
+ bybit_spot:"Bybit Spot", bybit_futures:"Bybit Futures", kucoin_spot:"KuCoin Spot", kucoin_futures:"KuCoin Futures", coinbase_spot:"Coinbase Spot"};
 
 function trField(id, text, value, opts, ph) {
  let c;
@@ -1174,7 +1222,7 @@ const trSel = {
  type:() => [["MARKET",L("Mercado","Market")],["LIMIT",L("Límite","Limit")]],
  tif:["GTC","IOC","FOK"],
  margin:() => [["isolated",L("Aislado (isolated)","Isolated")],["cross",L("Cruzado (cross)","Cross")]],
- trigger:() => [["mark",L("Precio de marca (mark)","Mark price")],["last",L("Último precio (last)","Last price")],["index",L("Índice (solo Kraken)","Index (Kraken only)")]],
+ trigger:() => [["mark",L("Precio de marca (mark)","Mark price")],["last",L("Último precio (last)","Last price")],["index",L("Índice (Kraken, Bybit, KuCoin)","Index (Kraken, Bybit, KuCoin)")]],
  be:() => [["0",L("Desactivado","Off")]].concat([1,2,3,4].map(n => [String(n), L("Tras TP","After TP")+n])),
  unsup:() => [["reject",L("Rechazar la orden","Reject the order")],["skip",L("Omitir esa opción","Skip that option")]]
 };
@@ -1231,7 +1279,7 @@ function trProfiles(c) {
  const picks = el("div", {class:"tr-pick"}, Object.keys(all).map(k => trButton("tr-pick-"+k, k, async () => { trDraft.pkey=k; trRender(); }, k===key ? "primary" : "secondary")));
  const f = trForm("tr-p", [...trStyleDefs("entry_type"), ["tp_split",L("Reparto de take profits (%)","Take-profit split (%)"),"list","50,30,20"],
    ["risk_pct",L("Riesgo por operación (%)","Risk per trade (%)"),"text","1"],
-   ["sl_mode",L("Tipo de stop (Binance Futuros)","Stop type (Binance Futures)"),[["reduce_only","Reduce-only"],["close_position","closePosition"]]]], p, L("Sin definir","Not set"));
+   ["sl_mode",L("Tipo de stop (Binance/KuCoin Futuros)","Stop type (Binance/KuCoin Futures)"),[["reduce_only","Reduce-only"],["close_position","closePosition"]]]], p, L("Sin definir","Not set"));
  const save = async next => { await api("/api/trading-profiles", {trading_profiles:next}); };
  return trPanel(L("Perfiles de trading","Trading profiles"),
   L("Valores por defecto de cada trader o estrategia. Lo que indiques en una orden tiene prioridad, el perfil del trader pesa más que el de la estrategia y los topes de cada cuenta siempre se respetan.",
@@ -1377,8 +1425,8 @@ function trBuilder(c) {
 function trTable() {
  const caps = trData.capabilities || {};
  if (!Object.keys(caps).length) return el("div");
- const rows = Object.entries(caps).map(([k,v]) => el("tr", {}, [trVenues[k], "MARKET / LIMIT (GTC, IOC, FOK, post-only)",
-   v.oco ? "OCO" : L("Nativos reduce-only","Native reduce-only"), v.triggers.join(", "), v.margin_modes.join(", ") || "—",
+ const rows = Object.entries(caps).map(([k,v]) => el("tr", {}, [trVenues[k], "MARKET / LIMIT ("+(v.tif || ["GTC","IOC","FOK"]).join(", ")+", post-only)",
+   v.oco ? "OCO" : v.no_oco ? L("SL o TP (no ambos)","SL or TP (not both)") : L("Nativos reduce-only","Native reduce-only"), v.triggers.join(", "), v.margin_modes.join(", ") || "—",
    v.trailing ? v.trailing.join("–")+" %"+(v.trailing_activation ? L(", con activación",", activation price") : "") : "—"].map(x => el("td", {text:x}))));
  return trPanel(L("Soporte por exchange","Support per exchange"), "",
   el("div", {class:"table-wrap"}, [el("table", {}, [el("thead", {}, [el("tr", {}, ["Exchange",L("Entrada","Entry"),"SL/TP",L("Disparo","Trigger"),L("Margen","Margin"),"Trailing"].map(x => el("th", {text:x})))]), el("tbody", {}, rows)])]));
@@ -1584,9 +1632,12 @@ trOn("save-sub-cred", async () => {
  const prefix = $("sub-cred-prefix").value.trim().toUpperCase(), kind = $("sub-cred-kind").value;
  const key = $("sub-cred-key").value.trim(), secret = $("sub-cred-secret").value.trim();
  if (!prefix || !key || !secret) throw new Error(L("Completa prefijo, API Key y API Secret.","Fill prefix, API Key and API Secret."));
+ const pass = $("sub-cred-pass").value;
+ if (kind.startsWith("kucoin") && !pass) throw new Error(L("KuCoin requiere la passphrase.","KuCoin requires the passphrase."));
  await api("/api/secret", {name:"subaccount:"+prefix+":"+kind+":key", value:key});
  await api("/api/secret", {name:"subaccount:"+prefix+":"+kind+":secret", value:secret});
- $("sub-cred-key").value = ""; $("sub-cred-secret").value = "";
+ if (kind.startsWith("kucoin")) await api("/api/secret", {name:"subaccount:"+prefix+":"+kind+":passphrase", value:pass});
+ $("sub-cred-key").value = ""; $("sub-cred-secret").value = ""; $("sub-cred-pass").value = "";
  notice(L("Credenciales de subcuenta guardadas en .env.","Subaccount credentials saved to .env."));
 });
 trOn("export-hifas-acl", async () => {

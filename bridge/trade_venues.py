@@ -214,7 +214,7 @@ BUILDERS = {"binance_futures": build_binance_futures, "binance_spot": build_bina
 
 def test_requests(kind, o):
     """Requests used in test mode. OCO has no test endpoint, so each half is validated alone."""
-    if o["kind"] == "oco":
+    if o["kind"] == "oco" and kind not in _X_KINDS:
         lower = {k: v for k, v in o.items() if k != "tp"}
         lower["kind"] = "trailing" if o.get("callback") else "stop"
         upper = {k: v for k, v in o.items() if k not in ("tp", "callback", "stop_limit")}
@@ -231,6 +231,9 @@ def build_margin(kind, symbol, mode, leverage):
         if leverage is not None:
             out.append(("POST", "/fapi/v1/leverage", {"symbol": symbol, "leverage": int(leverage)}))
         return out
+    if kind in _X_KINDS:
+        from . import xvenues
+        return xvenues.build_margin(kind, symbol, mode, leverage)
     if kind == "kraken_futures" and (mode or leverage is not None):
         p = {"symbol": symbol}
         if leverage is not None:
@@ -925,3 +928,20 @@ def venue_for(adapter):
     if kind in VENUES and type(adapter).__module__.startswith(__package__ + "."):
         return VENUES[kind](adapter)
     return None
+
+
+_X_KINDS = ()
+
+
+def _register_more():
+    global _X_KINDS
+    from . import xvenues
+    if not hasattr(xvenues, "VENUES"):
+        return  # xvenues was imported first and registers itself
+    _X_KINDS = tuple(xvenues.CAPS)
+    CAPS.update(xvenues.CAPS)
+    BUILDERS.update(xvenues.BUILDERS)
+    VENUES.update(xvenues.VENUES)
+
+
+_register_more()

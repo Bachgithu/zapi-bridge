@@ -67,6 +67,11 @@ EXCHANGE_URLS = {
     "kraken_spot": "KRAKEN_BASE_URL",
     "kraken_futures": "KRAKEN_FUTURES_BASE_URL",
 }
+from . import xapi as _X
+from .exchanges import MORE_ENVS as _MORE_ENVS, MORE_KINDS as _MORE_KINDS
+EXCHANGE_ENVS = EXCHANGE_ENVS | _MORE_ENVS
+EXCHANGE_SECRETS.update({f"{f.lower()}_{s.lower()}": f"{f}_API_{s}" for f in _X.FAMILIES for s in _X.fields(f)})
+EXCHANGE_URLS.update(_X.URL_ENV)
 
 def is_rest_env(name):
     from .rest import rest_env_name
@@ -83,8 +88,11 @@ def secret_values(env):
     for k, v in env.items():
         # Las URL de servidor de los exchanges no son secretas: si se ocultan, el panel
         # muestra "[oculto]" en lugar del servidor guardado.
-        if v and k != "BRIDGE_ENABLED" and not k.endswith("_BASE_URL"):
+        if v and k != "BRIDGE_ENABLED" and not k.endswith("_BASE_URL") and k not in _X.PUBLIC_ENVS:
             out.append(v)
+            if k.endswith("COINBASE_API_SECRET"):
+                from .es256 import normalize_pem
+                out.extend(x for x in normalize_pem(v).split() if len(x) > 16 and "PRIVATE" not in x)
             if k == "BINANCE_PROXY_URL":
                 from urllib.parse import urlsplit, unquote
                 try:
@@ -218,6 +226,8 @@ class App:
             lines = self.env_path.read_text(encoding="utf-8-sig").splitlines()
         except (OSError, UnicodeError):
             deny("blocked_credentials", "No se pudo leer el archivo local .env.")
+        from .exchanges import join_pem_lines
+        lines = join_pem_lines(lines)
         out = {}
         allowed = SECRET_ENVS | {"BRIDGE_ENABLED"}
         for line in lines:
@@ -228,7 +238,8 @@ class App:
                 deny("blocked_credentials", "El archivo local .env tiene una línea no válida.")
             k, v = line.split("=", 1)
             k, v = k.strip(), v.strip()
-            if k not in allowed and k not in BINANCE_ENVS and k not in EXCHANGE_ENVS and not is_rest_env(k):
+            if k not in allowed and k not in BINANCE_ENVS and k not in EXCHANGE_ENVS and not is_rest_env(k) \
+                    and not re.fullmatch(r"[A-Z][A-Z0-9_]{0,31}_(?:KUCOIN|KUCOIN_FUTURES)_API_PASSPHRASE", k):
                 deny("blocked_credentials", "El archivo local .env contiene una variable no permitida.")
             if k in out:
                 deny("blocked_credentials", "El archivo local .env contiene variables duplicadas.")
@@ -385,7 +396,7 @@ class App:
             for service, options in adapters.items():
                 if (not custom_service_name(service) or not isinstance(options, dict)
                         or options.get("adapter") not in ("rest_api", "binance_spot", "binance_futures",
-                                                          "kraken_spot", "kraken_futures")):
+                                                          "kraken_spot", "kraken_futures") + _MORE_KINDS):
                     deny("blocked_allowlist", "Servicio personalizado no válido en service_adapters.")
                 from .rest import REST_KEYS
                 from .binance import BINANCE_KEYS
@@ -507,9 +518,11 @@ class App:
                 "binance_futures": "BINANCE_FUTURES",
                 "kraken_spot": "KRAKEN",
                 "kraken_futures": "KRAKEN_FUTURES",
+                **{k: v[1] for k, v in _X.KINDS.items()},
             }
+            ok_fields = ("key", "secret", "passphrase") if kind.startswith("kucoin") else ("key", "secret")
             if (not re.fullmatch(r"[A-Z][A-Z0-9_]{0,31}", prefix)
-                    or kind not in kind_map or field not in ("key", "secret")):
+                    or kind not in kind_map or field not in ok_fields):
                 deny("blocked_credentials", "Credencial de subcuenta no válida.")
             return f"{prefix}_{kind_map[kind]}_API_{field.upper()}"
         if name == "rest" or name.startswith("rest:"):
@@ -548,7 +561,10 @@ class App:
             deny("blocked_allowlist", "Servidor de exchange no válido.")
         value = value.strip()
         if value:
-            if adapter == "binance_futures":
+            if adapter in _MORE_KINDS:
+                from .testnet import enabled as _tn
+                base_url = lambda e: _X.base_url(adapter, e, _tn(self.load_config()))
+            elif adapter == "binance_futures":
                 from .binance_futures import base_url
             elif adapter == "kraken_spot":
                 from .kraken_spot import base_url
@@ -646,7 +662,7 @@ class App:
         for service in cfg.get("services", []):
             kind = cfg.get("service_adapters", {}).get(service, {}).get("adapter")
             cls = BinanceAdapter if kind == "binance_spot" else \
-                adapter_class(kind) if kind in ("binance_futures", "kraken_spot", "kraken_futures") else None
+                adapter_class(kind) if kind in ("binance_futures", "kraken_spot", "kraken_futures") + _MORE_KINDS else None
             if cls:
                 out[service] = cls(cfg, service, env_path=self.env_path, env=env, live=True, stop_file=stop, ledger=ledger)
         return out
@@ -836,7 +852,7 @@ class App:
             from .exchanges import read_env_file
             cur = (read_env_file(self.env_path).get(TN.ENV[kind]) or "").rstrip("/")
             want = TN.resolve(cfg, kind, cur)
-            if cur != want and (cur or kind != "kraken_spot"):
+            if cur != want and (cur or (kind != "kraken_spot" and kind not in _MORE_KINDS)):
                 deny("blocked_testnet", f"testnet activo: fija {TN.ENV[kind]}={want} o ejecuta 'zapi_bridge.py testnet enable'.")
 
     def test_exchange_account(self, adapter):
@@ -845,6 +861,12 @@ class App:
         cls = adapter_class(adapter)
         if cls is None:
             deny("blocked_allowlist", "Adaptador de exchange no válido.")
+        if adapter in _MORE_KINDS:
+            from .check_keys import check_account
+            from .testnet import enabled as _tn
+            with self.mutex:
+                self._testnet_check(adapter)
+                return self.redact(check_account(adapter, self.env_path, testnet=_tn(self.load_config())))
         module = __import__("bridge." + adapter, fromlist=["check_account"])
         with self.mutex:
             self._testnet_check(adapter)
@@ -855,7 +877,14 @@ class App:
         with self.mutex:
             if not clear:
                 rest = name == "rest" or name.startswith("rest:")
-                minimum = 32 if rest else 33
+                minimum = 32 if rest or resolved.endswith(("_API_PASSPHRASE", "COINBASE_API_SECRET")) else 33
+                if resolved.endswith("COINBASE_API_SECRET") and isinstance(value, str) and len(value) <= 8192:
+                    from . import es256
+                    try:
+                        value = es256.to_pem(es256.load_key(value)).replace("\n", "\\n")
+                    except ValueError as e:
+                        deny("blocked_credentials", "Clave Ed25519 no admitida: crea una clave ECDSA en Coinbase CDP."
+                             if str(e) == "ed25519" else "La clave privada de Coinbase no es una clave ECDSA válida.")
                 if (not isinstance(value, str) or not value or len(value) > 8192
                         or any(ord(c) < minimum or ord(c) > 126 for c in value)):
                     deny("blocked_credentials", "La credencial está vacía o contiene caracteres no válidos.")
@@ -975,7 +1004,13 @@ class App:
                             deny("blocked_credentials", f"Faltan las credenciales locales para {service}.")
                         from .binance import base_url
                         base_url(env)
-                    if options.get("adapter") in ("binance_futures", "kraken_spot", "kraken_futures"):
+                    if options.get("adapter") in ("binance_futures", "kraken_spot", "kraken_futures") + _MORE_KINDS:
+                        if options["adapter"] in _MORE_KINDS:
+                            from .testnet import enabled as _tn, guard_env
+                            from types import SimpleNamespace
+                            _X.credentials(options["adapter"], env, prefix)
+                            _X.base_url(options["adapter"], guard_env(SimpleNamespace(cfg=cfg, service=service), env), _tn(cfg))
+                            continue
                         module = __import__("bridge." + options["adapter"], fromlist=["credentials"])
                         module.credentials(env, prefix=prefix)
                         module.base_url(env)
@@ -1051,7 +1086,7 @@ class App:
                                 adapters[service] = BinanceAdapter(
                                     cfg, service, env_path=self.env_path, env=env, live=True,
                                     stop_file=stop, ledger=ledger)
-                            elif kind in ("binance_futures", "kraken_spot", "kraken_futures"):
+                            elif kind in ("binance_futures", "kraken_spot", "kraken_futures") + _MORE_KINDS:
                                 from .exchanges import adapter_class
                                 adapters[service] = adapter_class(kind)(
                                     cfg, service, env_path=self.env_path, env=env, live=True,
@@ -1370,6 +1405,7 @@ class App:
             "binance_futures": {"base_url": env.get("BINANCE_FUTURES_BASE_URL") or BF_DEFAULT},
             "kraken_spot": {"base_url": env.get("KRAKEN_BASE_URL") or KS_DEFAULT},
             "kraken_futures": {"base_url": env.get("KRAKEN_FUTURES_BASE_URL") or KF_DEFAULT},
+            **{k: {"base_url": env.get(_X.URL_ENV[k]) or v[2]} for k, v in _X.KINDS.items()},
         }
         rest_services = {"servicio_rest"} | {
             s for s, o in cfg.get("service_adapters", {}).items() if o.get("adapter") == "rest_api"}

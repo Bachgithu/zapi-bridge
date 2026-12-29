@@ -3,7 +3,8 @@
   "testnet": true
   "testnet": {"binance_futures": "demo", "binance_spot": "testnet", "kraken_futures": "validate"}
 
-Binance services are pinned to a test host. Kraken Spot has no testnet and must stay in validate
+Binance and Bybit services are pinned to a test host. Kraken Spot, KuCoin and Coinbase have no usable
+testnet and must stay in validate
 mode (test_mode=true). A production URL left in .env is refused instead of being overridden, so
 real API keys are never sent to a test host by accident.
 """
@@ -26,6 +27,15 @@ PROBE = {"binance_futures": "/fapi/v1/ping", "binance_spot": "/api/v3/ping",
 KEYS = {"binance_futures": ("BINANCE_FUTURES_API_KEY", "BINANCE_API_KEY"), "binance_spot": ("BINANCE_API_KEY",),
         "kraken_futures": ("KRAKEN_FUTURES_API_KEY",), "kraken_spot": ("KRAKEN_API_KEY",)}
 RETIRED = "https://demo-futures.kraken.com"
+for _k in ("bybit_spot", "bybit_futures"):
+    ENV[_k], DEFAULTS[_k], PROBE[_k], KEYS[_k] = "BYBIT_BASE_URL", "testnet", "/v5/market/time", ("BYBIT_API_KEY",)
+    PROFILES[_k] = {"testnet": "https://api-testnet.bybit.com", "demo": "https://api-demo.bybit.com"}
+for _k, _e, _u, _p, _keys in (
+        ("kucoin_spot", "KUCOIN_BASE_URL", "https://api.kucoin.com", "/api/v1/timestamp", ("KUCOIN_API_KEY",)),
+        ("kucoin_futures", "KUCOIN_FUTURES_BASE_URL", "https://api-futures.kucoin.com", "/api/v1/timestamp",
+         ("KUCOIN_FUTURES_API_KEY", "KUCOIN_API_KEY")),
+        ("coinbase_spot", "COINBASE_BASE_URL", "https://api.coinbase.com", "/api/v3/brokerage/time", ("COINBASE_API_KEY",))):
+    ENV[_k], DEFAULTS[_k], PROBE[_k], KEYS[_k], PROFILES[_k] = _e, "validate", _p, _keys, {"validate": _u}
 
 
 def enabled(cfg):
@@ -144,7 +154,7 @@ def report(app, probe=True, http=None, connect=None):
                                    None, proxies)
             row["rest_ok"] = status == 200 and isinstance(body, dict)
             row["websocket_ok"] = False
-            if ws and row["rest_ok"]:
+            if ws and row["rest_ok"] and not kind.startswith("kucoin"):  # KuCoin streams need a token
                 try:
                     connect(ws.format(key="probe"), proxy=env.get("BINANCE_PROXY_URL") if proxies else None).close()
                     row["websocket_ok"] = True

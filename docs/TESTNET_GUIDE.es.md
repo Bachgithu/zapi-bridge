@@ -17,6 +17,10 @@ El puente solo se ha probado contra exchanges simulados. Haz esta guía antes de
 | Kraken Futuros | `demo` (por defecto) | `https://demo-futures.kraken.com` | `wss://demo-futures.kraken.com/ws/v1` |
 | Kraken Futuros | `validate` | `https://futures.kraken.com`, solo validación | solo lectura |
 | Kraken Spot | `validate` | `https://api.kraken.com`, solo `validate=true` | solo lectura |
+| Bybit Spot y Futuros | `testnet` (por defecto) | `https://api-testnet.bybit.com` | `wss://stream-testnet.bybit.com/v5/private` |
+| Bybit Spot y Futuros | `demo` | `https://api-demo.bybit.com` | `wss://stream-demo.bybit.com/v5/private` |
+| KuCoin Spot y Futuros | `validate` | producción, solo endpoints `/test` | solo lectura |
+| Coinbase Spot | `validate` | producción, solo `/orders/preview` | solo lectura |
 
 - Binance trasladó su testnet de futuros a **Demo Trading**. La API antigua `testnet.binancefuture.com` todavía responde, pero la web redirige a `demo.binance.com` y Binance documenta ahora `demo-fapi.binance.com`.
 - **Kraken cerró `demo-futures.kraken.com`.** El reemplazo es solo para clientes calificados, a través del equipo de API de Kraken. La opción se conserva, pero por ahora usa `validate`.
@@ -209,6 +213,7 @@ Borra las claves API demo. No lleves esta configuración ni `runtime/` a la oper
 
 - **Binance Spot:** usa `servicio_binance` con `"adapter": "binance_spot"` (sin `max_leverage`), `BINANCE_API_KEY` / `BINANCE_API_SECRET` y `--binance-spot demo`. `testnet.binance.vision` no tiene pantalla de trading, así que la copia manual necesita `demo` u órdenes enviadas por API. Solo compras.
 - **Kraken:** usa `servicio_kraken_spot` (`allowed_pairs`) o `servicio_kraken_futures` con `max_notional_usd`, y `--kraken-futures validate`. Usan claves reales contra producción, pero las órdenes solo se validan. Allí el vigilante lee operaciones reales, así que mantén a los seguidores en testnet.
+- **Bybit, KuCoin, Coinbase:** usa `servicio_bybit_futures` y los demás servicios de `config.example.json`. `--bybit demo` elige Bybit Demo Trading. KuCoin no tiene sandbox y el de Coinbase es estático, así que solo validan.
 
 ## Problemas frecuentes
 

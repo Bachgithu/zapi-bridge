@@ -71,6 +71,7 @@ def rest_env_name(name):
     if not isinstance(name, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,80}", name):
         deny("blocked_credentials", "Nombre de variable de credencial REST no válido.")
     if (name in RESERVED_ENVS or name.startswith(("BINANCE_", "HIFAS_", "TELEGRAM_"))
+            or re.search(r"(?:^|_)(?:BYBIT|KUCOIN|KUCOIN_FUTURES|COINBASE)_API_", name)
             or name.endswith("_TELEGRAM_BOT_TOKEN")):
         deny("blocked_credentials", "La API REST debe usar una credencial dedicada, distinta de las de otros servicios.")
     return name

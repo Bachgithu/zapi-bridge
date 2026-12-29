@@ -6,12 +6,16 @@ from pathlib import Path
 
 SERVICES = ("servicio_calendario", "servicio_github", "servicio_telegram", "servicio_webhook")
 NEW_SERVICES = ("servicio_rest", "servicio_binance", "servicio_binance_futures",
-                "servicio_kraken_spot", "servicio_kraken_futures")
-ADAPTER_KINDS = ("rest_api", "binance_spot", "binance_futures", "kraken_spot", "kraken_futures")
+                "servicio_kraken_spot", "servicio_kraken_futures",
+                "servicio_bybit_spot", "servicio_bybit_futures", "servicio_kucoin_spot", "servicio_kucoin_futures",
+                "servicio_coinbase_spot")
+ADAPTER_KINDS = ("rest_api", "binance_spot", "binance_futures", "kraken_spot", "kraken_futures",
+                 "bybit_spot", "bybit_futures", "kucoin_spot", "kucoin_futures", "coinbase_spot")
 # Servicio reservado -> único adaptador permitido.
 FIXED_ADAPTERS = {"servicio_rest": "rest_api", "servicio_binance": "binance_spot",
                   "servicio_binance_futures": "binance_futures", "servicio_kraken_spot": "kraken_spot",
                   "servicio_kraken_futures": "kraken_futures"}
+FIXED_ADAPTERS.update({"servicio_" + k: k for k in ("bybit_spot", "bybit_futures", "kucoin_spot", "kucoin_futures", "coinbase_spot")})
 
 def adapter_kind(cfg, service):
     adapters = cfg.get("service_adapters", {}) if isinstance(cfg, dict) else {}
@@ -407,7 +411,7 @@ def sanitize_record(service, raw, cfg=None):
     if kind == "binance_spot":
         from .binance import sanitize_order
         return sanitize_order(raw)
-    if kind in ("binance_futures", "kraken_spot", "kraken_futures"):
+    if kind in ("binance_futures", "kraken_spot", "kraken_futures", "bybit_spot", "bybit_futures", "kucoin_spot", "kucoin_futures", "coinbase_spot"):
         from .exchanges import sanitize_kind
         return sanitize_kind(kind, raw)
     if not isinstance(raw, str) or len(raw) > 200:

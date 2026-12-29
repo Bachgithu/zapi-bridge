@@ -228,6 +228,14 @@ class DryRunAdapter:
         if kind == "rest_api":
             preview = build_request(self.cfg, self.service, _name(action), external_id, ob)
             result_id = stable_id(self.cfg, ob) if action == "crear" else external_id
+        elif kind in ("bybit_spot", "bybit_futures", "kucoin_spot", "kucoin_futures", "coinbase_spot"):
+            x = self._exchange(kind)
+            preview = x.preview(action, external_id, ob)
+            result_id = external_id
+            if action == "crear":
+                rec = x.dry_record(ob, preview)
+                x._put(rec)
+                result_id = rec["client_order_id"]
         elif kind in ("binance_futures", "kraken_spot", "kraken_futures"):
             from .exchanges import client_id
             x = self._exchange(kind)

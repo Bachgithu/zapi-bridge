@@ -567,6 +567,17 @@ FEEDS = {"binance_futures": BinanceFuturesFeed, "binance_spot": BinanceSpotFeed,
          "kraken_spot": KrakenSpotFeed, "kraken_futures": KrakenFuturesFeed}
 
 
+def _register_more():
+    from . import xfeeds
+    if not hasattr(xfeeds, "FEEDS"):
+        return
+    FEEDS.update(xfeeds.FEEDS)
+    WS_URLS.update(xfeeds.WS_URLS)
+
+
+_register_more()
+
+
 class WatchLoop:
     """Drives one watcher: stream when possible, REST polling otherwise and as a safety net."""
     SAFETY_POLL = 30

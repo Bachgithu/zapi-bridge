@@ -235,6 +235,8 @@ class ClientTests(unittest.TestCase):
 
     def test_test_mode_never_writes(self):
         for kind, cls in V.VENUES.items():
+            if kind not in SYM:
+                continue  # covered in test_more_exchanges.py
             paths = self.flow(kind, True)
             self.assertFalse({f"{m} {p}" for m, p in cls.writes} - {"POST /0/private/AddOrder"} & set(paths), kind)
             for _, p, q in self.http.calls:

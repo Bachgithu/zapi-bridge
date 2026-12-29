@@ -21,12 +21,17 @@ USER_AGENT = "zapi-bridge/0.5.0"
 DECIMAL_RE = re.compile(r"(?:0|[1-9][0-9]{0,17})(?:\.[0-9]{1,18})?")
 BALANCE_RE = re.compile(r"-?[0-9]{1,30}(?:\.[0-9]{1,30})?")
 
-EXCHANGE_KINDS = ("binance_futures", "kraken_spot", "kraken_futures")
+MORE_KINDS = ("bybit_spot", "bybit_futures", "kucoin_spot", "kucoin_futures", "coinbase_spot")
+EXCHANGE_KINDS = ("binance_futures", "kraken_spot", "kraken_futures") + MORE_KINDS
 EXCHANGE_ENVS = {
     "BINANCE_FUTURES_API_KEY", "BINANCE_FUTURES_API_SECRET", "BINANCE_FUTURES_BASE_URL",
     "KRAKEN_API_KEY", "KRAKEN_API_SECRET", "KRAKEN_BASE_URL",
     "KRAKEN_FUTURES_API_KEY", "KRAKEN_FUTURES_API_SECRET", "KRAKEN_FUTURES_BASE_URL",
 }
+MORE_ENVS = {f"{f}_API_{s}" for f in ("BYBIT", "KUCOIN", "KUCOIN_FUTURES", "COINBASE") for s in ("KEY", "SECRET")} | {
+    "KUCOIN_API_PASSPHRASE", "KUCOIN_FUTURES_API_PASSPHRASE", "KUCOIN_API_KEY_VERSION",
+    "BYBIT_BASE_URL", "KUCOIN_BASE_URL", "KUCOIN_FUTURES_BASE_URL", "COINBASE_BASE_URL"}
+EXCHANGE_ENVS = EXCHANGE_ENVS | MORE_ENVS
 ALL_ENVS = EXCHANGE_ENVS | {"BINANCE_API_KEY", "BINANCE_API_SECRET", "BINANCE_BASE_URL", "BINANCE_PROXY_URL"}
 
 
@@ -93,7 +98,8 @@ def parse_record(raw, label):
 
 
 SUBACCOUNT_ENV_RE = re.compile(
-    r"^[A-Z][A-Z0-9_]{0,31}_(?:BINANCE|BINANCE_FUTURES|KRAKEN|KRAKEN_FUTURES)_API_(?:KEY|SECRET)$"
+    r"^[A-Z][A-Z0-9_]{0,31}_(?:(?:BINANCE|BINANCE_FUTURES|KRAKEN|KRAKEN_FUTURES|BYBIT|KUCOIN|KUCOIN_FUTURES|COINBASE)"
+    r"_API_(?:KEY|SECRET)|(?:KUCOIN|KUCOIN_FUTURES)_API_PASSPHRASE)$"
 )
 CRED_PREFIX_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,31}$")
 
@@ -109,6 +115,32 @@ def check_credential_prefix(c):
             deny("blocked_credentials", "credential_prefix no válido; usa MAYUSCULAS_GUION_BAJO.")
     return prefix or None
 
+def join_pem_lines(lines):
+    """Fold a multi-line PEM value pasted into .env onto one line with escaped newlines."""
+    out, i = [], 0
+    while i < len(lines):
+        line = lines[i].strip()
+        k, _, v = line.partition("=")
+        if k.strip().endswith("COINBASE_API_SECRET") and "-----BEGIN" in v and "-----END" not in v:
+            parts = [v.strip().strip("\"'")]
+            j = i + 1
+            while j < len(lines) and j - i < 40:
+                parts.append(lines[j].strip().strip("\"'"))
+                if "-----END" in lines[j]:
+                    break
+                j += 1
+            else:
+                deny("blocked_credentials", "La clave PEM de Coinbase en .env está incompleta.")
+            if "-----END" not in parts[-1]:
+                deny("blocked_credentials", "La clave PEM de Coinbase en .env está incompleta.")
+            out.append(k.strip() + "=" + "\\n".join(p for p in parts if p))
+            i = j + 1
+            continue
+        out.append(lines[i])
+        i += 1
+    return out
+
+
 def read_env_file(path, wanted=ALL_ENVS):
     """Lee exclusivamente el archivo local .env; nunca usa el entorno del proceso."""
     if path is None:
@@ -122,6 +154,7 @@ def read_env_file(path, wanted=ALL_ENVS):
         lines = p.read_text(encoding="utf-8-sig").splitlines()
     except (OSError, UnicodeError):
         deny("blocked_credentials", "No se pudo leer el archivo local .env.")
+    lines = join_pem_lines(lines)
     out = {}
     for line in lines:
         line = line.strip()
@@ -348,6 +381,9 @@ def adapter_class(kind):
     if kind == "kraken_futures":
         from .kraken_futures import KrakenFuturesAdapter
         return KrakenFuturesAdapter
+    if kind in MORE_KINDS:
+        from .xadapter import ADAPTERS
+        return ADAPTERS[kind]
     return None
 
 
@@ -358,12 +394,17 @@ def validate_kind(kind, options):
         from .kraken_spot import validate_config_options
     elif kind == "kraken_futures":
         from .kraken_futures import validate_config_options
+    elif kind in MORE_KINDS:
+        from .xadapter import validate_config_options
     else:
         deny("blocked_allowlist", "Adaptador de exchange no válido.")
     return validate_config_options(options)
 
 
 def sanitize_kind(kind, raw):
+    if kind in MORE_KINDS:
+        from .xadapter import sanitize_order as more
+        return more(kind, raw)
     if kind == "binance_futures":
         from .binance_futures import sanitize_order
     elif kind == "kraken_spot":
@@ -374,6 +415,9 @@ def sanitize_kind(kind, raw):
 
 
 def kind_keys(kind):
+    if kind in MORE_KINDS:
+        from .xadapter import config_keys
+        return config_keys(kind)
     if kind == "binance_futures":
         from .binance_futures import CONFIG_KEYS
     elif kind == "kraken_spot":
