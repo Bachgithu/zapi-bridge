@@ -61,7 +61,7 @@ Accepted on copy strategies, mirror strategies and subaccounts. They are applied
 | `breakeven_after_tp` | Force auto-breakeven no later than this TP |
 | `max_trailing_pct` | Narrow any wider trailing distance |
 | `fallback_trailing_pct` | Add trailing when the order has none |
-| `max_entry_deviation_pct` | Default 1 |
+| `max_entry_deviation_pct` | Default 0.5 for copies and mirrors, 1 for direct orders. See LEADER_AUTOMATION.md for `slippage_policy` |
 | `max_risk_pct` | Cap on risk per trade, also for equity and fixed sizing |
 
 Followers cannot remove an active trailing stop. `modify_entry` re-sizes the pending entry, so the stop may sit further away while risk stays within the same budget.

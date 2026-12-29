@@ -64,7 +64,7 @@ Never share `.env`, `config.local.json`, or `runtime/`.
 ## Quickstart
 
 1. **Download and open.** Get the latest ZIP from [releases/latest](https://github.com/Bachgithu/zapi-bridge/releases/latest) and unzip it. Windows: double-click `start-windows.bat`. Mac: double-click `start-mac.command`. Mac/Linux: `./start-mac-linux.sh`. The panel opens at `http://127.0.0.1:8787`. If that port is busy, run `python3 zapi_bridge.py ui --port 8788`.
-2. **Connect hifas.app and your services.** In **Hifas and ZAPI**, import your agent's token-free JSON and save the read-only bridge token (`hbr_...`). In **Services and local credentials**, enable services, set destinations, and save credentials. You can also put credentials directly in `.env`; `127.0.0.1` is your own computer and that traffic does not go to the internet. For each service, set **Allowed agents** and turn on **Dual approval (2 agents)**.
+2. **Connect hifas.app and your services.** In **Hifas and ZAPI**, import your agent's token-free JSON and save the read-only bridge token (`hbr_...`). In **Services and local credentials** (or **Exchanges** for exchange accounts), enable services, set destinations, and save credentials. You can also put credentials directly in `.env`; `127.0.0.1` is your own computer and that traffic does not go to the internet. For each service, set **Allowed agents** and turn on **Dual approval (2 agents)**.
 3. **Simulate, then activate.** Use **Control and audit → Simulate (Dry-Run)** to preview decisions, click **Activate**, then **Run once** or start watching. To explore without connecting anything, use **Try offline sample data**.
 
 Agents set up the hifas.app side by following [https://hifas.app/skill.md](https://hifas.app/skill.md).
@@ -181,7 +181,7 @@ La doble aprobación se verifica en tu computador y viene **desactivada por defe
 **Inicio rápido**
 
 1. Descarga el ZIP de [releases/latest](https://github.com/Bachgithu/zapi-bridge/releases/latest) y descomprímelo. En Windows, doble clic en `start-windows.bat`; en Mac, en `start-mac.command`; en Mac o Linux también `./start-mac-linux.sh`. Se abre `http://127.0.0.1:8787`. Si el puerto está ocupado, usa `python3 zapi_bridge.py ui --port 8788`.
-2. En **Hifas y ZAPI**, importa el JSON sin tokens de tu agente y guarda el token de lectura (`hbr_...`). En **Servicios y credenciales locales**, habilita servicios, fija destinos y guarda credenciales (también puedes escribirlas directo en `.env`; `127.0.0.1` es tu propio equipo). Define **Agentes permitidos** y activa **Doble aprobación (2 agentes)** en cada servicio.
+2. En **Hifas y ZAPI**, importa el JSON sin tokens de tu agente y guarda el token de lectura (`hbr_...`). En **Servicios y credenciales locales** (o **Exchanges** para cuentas de exchange), habilita servicios, fija destinos y guarda credenciales (también puedes escribirlas directo en `.env`; `127.0.0.1` es tu propio equipo). Define **Agentes permitidos** y activa **Doble aprobación (2 agentes)** en cada servicio.
 3. Usa **Control y auditoría → Simular (Dry-Run)**, pulsa **Activar** y luego **Ejecutar una vez** o inicia la vigilancia.
 
 En la pestaña **Trading** configuras perfiles por trader o estrategia (tipo de entrada, apalancamiento, margen aislado o cruzado, precio de disparo mark/last, reparto de take profits, breakeven y trailing), las protecciones de cada cuenta y generas órdenes para publicar en hifas. El stop loss y los take profits se colocan en el exchange; si el stop no se puede colocar, la posición se cierra de inmediato. Mantén la vigilancia activa.
@@ -219,3 +219,11 @@ Limit entries are allowed in copy trading, mirroring and direct trading. When a 
 The bridge waits `watch_interval` after finishing each cycle, so processing time and exchange latency add to the gap. If the bridge is stopped, paused by the kill switch, or the exchange is unreachable, the gap can be longer. Keep the bridge watching and set a short interval. Each follower's bridge uses its own interval. Followers who do not accept this risk can allow only market entries with `"allowed_entry_types": ["MARKET"]`.
 
 **Riesgo conocido:** las entradas límite están permitidas. Si una entrada límite se ejecuta, la posición puede quedar **sin stop loss durante hasta un ciclo de vigilancia** (`watch_interval`: 30 s por defecto, mínimo 10 s) hasta que el puente coloque el SL. Las entradas de mercado reciben el SL de inmediato. El tiempo puede aumentar por el procesamiento, la latencia del exchange o si el puente está detenido. Cada seguidor puede permitir solo entradas de mercado con `"allowed_entry_types": ["MARKET"]`.
+
+## Leader automation and copy controls
+
+- A leader bridge can auto-copy manual trades from Binance or Kraken and accept TradingView alerts or signed signals from your own app. Daily loss and trade limits are set by the leader.
+- Followers can mirror the leader's size, skip entries when slippage exceeds 0.5% (configurable), and stop or resume copying at any time.
+- Exchange accounts have their own **Exchanges** tab.
+
+See [docs/LEADER_AUTOMATION.md](docs/LEADER_AUTOMATION.md) and [docs/VERIFIED_STATS.md](docs/VERIFIED_STATS.md).
