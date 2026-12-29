@@ -61,13 +61,14 @@ Limits set for a whole subaccount, mirror strategy or copy strategy continue to 
 
 hifas does not see live prices or account balances.
 
-- **Notional cap (`max_notional_usdt`):** hifas rejects percentage-sized trader entries (`risk_pct` and `equity_pct`) because it cannot calculate their size. The trader must give `quantity` together with `price` (or `entry_price`), for example `{"action":"open","symbol":"BTCUSDT","side":"BUY","type":"LIMIT","quantity":"0.01","price":"100000","stop_loss":"98000","leverage":3}`.
-- **Leverage cap (`max_leverage`):** futures entries must state `leverage` in the published event. A leverage saved only in a local trading profile is not visible to hifas; use the Order builder to write profile values into the event.
+- **Split of responsibilities:** hifas always enforces the static rules (`key_market`/`markets`, `allowed_symbols`, `allowed_sides`, `allowed_actions`, `require_stop_loss`, `max_risk_pct`). The money limits (`max_notional_usdt`, `max_leverage`) are checked by hifas only on values the order states explicitly; otherwise the bridge enforces them with live equity and prices.
+- **Notional cap (`max_notional_usdt`):** hifas rejects an entry only when it states a notional, or `quantity` together with `price` (or `entry_price`), that exceeds the cap. A percentage-sized entry (`risk_pct` or `equity_pct`), or one whose notional cannot be computed, is accepted by hifas. The bridge then calculates the real size and blocks the order if it exceeds the trader's `max_notional_usdt`.
+- **Leverage cap (`max_leverage`):** hifas rejects an entry only when it states a `leverage` above the cap. If `leverage` is omitted, hifas accepts the entry, and the bridge applies the trader's leverage cap to the leverage it actually sets (including one coming from a local trading profile or the service default).
 - **Risk cap (`max_risk_pct`):** use this instead of a notional cap if the trader should send `risk_pct` entries. hifas rejects a trader configuration that combines `max_risk_pct` and `max_notional_usdt`, and the bridge rejects that combination too.
 
 These restrictions affect traders with exported scopes. The organization founder can still publish percentage-sized master orders, and each follower's own bridge continues to apply its local limits.
 
-**Español:** si un trader tiene un tope de importe (`max_notional_usdt`) en hifas, hifas rechaza sus órdenes dimensionadas por porcentaje (`risk_pct` o `equity_pct`); debe indicar `quantity` y `price` (o `entry_price`). Si tiene un tope de apalancamiento (`max_leverage`), sus entradas de futuros deben indicar `leverage`.
+**Español:** hifas aplica siempre las reglas estáticas (mercado, símbolos, lados, acciones, stop loss obligatorio y `max_risk_pct`). Los límites de dinero los revisa hifas solo cuando la orden los indica explícitamente: si un trader tiene un tope de importe (`max_notional_usdt`), hifas rechaza la orden solo si indica un importe, o `quantity` con `price` (o `entry_price`), que lo supera; una orden dimensionada por porcentaje (`risk_pct` o `equity_pct`) se acepta en hifas y el puente aplica el tope con el tamaño real. Si tiene un tope de apalancamiento (`max_leverage`), hifas rechaza la orden solo si indica un `leverage` superior al tope; si lo omite, el puente aplica el tope del trader.
 
 ## Protected Trades
 
