@@ -19,6 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import trade_spec as T
+from .bind import bind_host
 from .leader import leader_strategies
 from .rest import strict_json
 from .security import Blocked, deny
@@ -214,9 +215,9 @@ class SignalGate:
 class SignalServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, gate, channel, port):
+    def __init__(self, gate, channel, port, host=None):
         self.gate, self.channel = gate, channel
-        super().__init__(("127.0.0.1", port), _Handler)
+        super().__init__((bind_host() if host is None else host, port), _Handler)
 
     def server_bind(self):
         self.socket.bind(self.server_address)

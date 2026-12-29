@@ -7,7 +7,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 TOP = (".gitignore", "LICENSE", "README.md", "config.example.json", "package_release.py",
-       "start-mac-linux.sh", "start-mac.command", "start-windows.bat", "zapi_bridge.py")
+       "start-mac-linux.sh", "start-mac.command", "start-windows.bat", "zapi_bridge.py",
+       "Dockerfile", ".dockerignore", "docker-compose.yml", "Caddyfile")
+DEPLOY = ("deploy/zapi-bridge.service",)
 SECRET = re.compile(
     rb"(?:hbr_[A-Za-z0-9_-]{43}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}"
     rb"|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)")
@@ -32,6 +34,7 @@ def files():
             elif path.suffix in (".py", ".js", ".css", ".html") or (
                     path.suffix == ".json" and rel.parts[:2] == ("tests", "fixtures")):
                 selected.append(path)
+    selected += [ROOT / name for name in DEPLOY if (ROOT / name).is_file()]
     return sorted(selected)
 
 def build(output):

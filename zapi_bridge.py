@@ -39,6 +39,10 @@ def main(argv=None):
     ui = sub.add_parser("ui", help="Abre el panel local.")
     ui.add_argument("--port", type=int, default=8787)
     ui.add_argument("--no-browser", action="store_true")
+    ui.add_argument("--watch", action="store_true",
+                    help="Inicia la vigilancia al arrancar (servidores sin panel abierto).")
+    ui.add_argument("--dry-run", action="store_true",
+                    help="Con --watch: simula en vez de ejecutar.", dest="ui_dry_run")
 
     def execution(p):
         modes = p.add_mutually_exclusive_group()
@@ -80,16 +84,28 @@ def main(argv=None):
         args.command = "ui"
         args.port = 8787
         args.no_browser = False
+        args.watch = False
+        args.ui_dry_run = False
+    from bridge.bind import bind_host
+    try:
+        bind_host()
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 2
     app = App(args.home)
     try:
         if args.command == "ui":
+            from bridge.bind import bind_host
             from bridge.web import LocalServer
             if not 0 <= args.port <= 65535:
                 parser.error("Puerto no válido.")
+            if args.ui_dry_run and not args.watch:
+                parser.error("--dry-run solo se usa con --watch.")
+            host = bind_host()
             try:
-                server = LocalServer(app, args.port)
+                server = LocalServer(app, args.port, host)
             except OSError:
-                print(f"No se pudo abrir 127.0.0.1:{args.port}. Prueba otro puerto con --port.", file=sys.stderr)
+                print(f"No se pudo abrir {host}:{args.port}. Prueba otro puerto con --port.", file=sys.stderr)
                 return 2
             url = f"http://127.0.0.1:{server.server_address[1]}/"
             print(f"ZAPI Bridge: {url}", flush=True)
@@ -100,6 +116,12 @@ def main(argv=None):
             signal.signal(signal.SIGTERM, terminate)
             if not args.no_browser:
                 t = threading.Timer(0.4, lambda: webbrowser.open(url)); t.daemon = True; t.start()
+            if args.watch:
+                try:
+                    app.start_watch(live=not args.ui_dry_run)
+                    log("Vigilancia iniciada / Watching started (" + ("dry-run" if args.ui_dry_run else "live") + ").")
+                except Blocked as e:
+                    log("Vigilancia no iniciada / Watching not started: " + app.redact(e.reason))
             try:
                 server.serve_forever(poll_interval=0.25)
             except KeyboardInterrupt:

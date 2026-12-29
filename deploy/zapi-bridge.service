@@ -1,0 +1,33 @@
+# systemd unit for ZAPI Bridge without Docker. See docs/VPS_DEPLOY.md.
+# Program:  /opt/zapi-bridge
+# Data:     /var/lib/zapi-bridge  (.env, config.local.json, runtime/)
+[Unit]
+Description=ZAPI Bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=zapi
+Group=zapi
+WorkingDirectory=/opt/zapi-bridge
+Environment=PYTHONUNBUFFERED=1
+# Remove --watch to start only the panel and start watching from it.
+ExecStart=/usr/bin/python3 /opt/zapi-bridge/zapi_bridge.py --home /var/lib/zapi-bridge ui --no-browser --port 8787 --watch
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/zapi-bridge
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

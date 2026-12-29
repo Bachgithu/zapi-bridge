@@ -1,0 +1,64 @@
+# ZAPI Bridge on your own VPS. See docs/VPS_DEPLOY.md.
+#
+# Persistent data lives in ./data on the host:
+#   data/.env               your keys (chmod 600)
+#   data/config.local.json  your configuration
+#   data/runtime/           ledgers, audit log, signal keys, copy state
+# The bridge reads keys from the .env file in its data folder, not from environment variables.
+name: zapi-bridge
+
+services:
+  bridge:
+    build: .
+    image: zapi-bridge:local
+    restart: unless-stopped
+    env_file:
+      - path: ./data/.env
+        required: false
+    environment:
+      ZAPI_BIND: "0.0.0.0"   # inside the container only; published ports stay on 127.0.0.1 below
+    volumes:
+      - ./data:/data
+    ports:
+      # Panel: reach it through an SSH tunnel, never expose it publicly.
+      - "127.0.0.1:8787:8787"
+      # HMAC local signal API: localhost only.
+      - "127.0.0.1:8788:8788"
+      # TradingView listener: localhost only. The optional Caddy service reaches it on the
+      # internal compose network and publishes only /tv/* over HTTPS.
+      - "127.0.0.1:8789:8789"
+    # Unattended server: start watching when the container starts (needs an activated bridge).
+    # command: ["ui", "--no-browser", "--port", "8787", "--watch"]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  # Optional automatic HTTPS for TradingView alerts (profile "https").
+  # Create data/.env.caddy with ZAPI_DOMAIN=bridge.example.com, point that domain's DNS A record
+  # to the VPS, then: docker compose --profile https up -d
+  # caddy:
+  #   image: caddy:2
+  #   profiles: ["https"]
+  #   restart: unless-stopped
+  #   depends_on:
+  #     - bridge
+  #   env_file:
+  #     - ./data/.env.caddy
+  #   ports:
+  #     - "443:443"
+  #     - "443:443/udp"
+  #     - "80:80"     # optional: redirects to HTTPS and helps certificate renewal
+  #   volumes:
+  #     - ./Caddyfile:/etc/caddy/Caddyfile:ro
+  #     - caddy_data:/data
+  #     - caddy_config:/config
+
+# volumes:
+#   caddy_data:
+#   caddy_config:

@@ -1,0 +1,12 @@
+# Automatic HTTPS reverse proxy for TradingView alerts only.
+# Only /tv/* is forwarded to the bridge's TradingView listener. The panel (8787) and the
+# HMAC local API (8788) are never exposed.
+{$ZAPI_DOMAIN} {
+	@tradingview path /tv/*
+	handle @tradingview {
+		reverse_proxy bridge:8789
+	}
+	handle {
+		respond 404
+	}
+}

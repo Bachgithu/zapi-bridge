@@ -190,6 +190,8 @@ En la pestaña **Trading** configuras perfiles por trader o estrategia (tipo de 
 
 Requiere Python 3.10 o superior, sin paquetes adicionales. Guía para agentes: [https://hifas.app/skill.md](https://hifas.app/skill.md). Los detalles de cada adaptador están en las secciones en inglés de arriba.
 
+**Servidor propio (VPS):** si prefieres no tener tus claves API en tu computador, puedes correr el mismo puente en un VPS tuyo con Docker o systemd. El servidor tiene que ser tuyo: nunca dejes que un tercero (ni el líder ni hifas) aloje tus claves. Guía: [docs/VPS_DEPLOY.es.md](docs/VPS_DEPLOY.es.md) · [docs/VPS_DEPLOY.md](docs/VPS_DEPLOY.md).
+
 
 ## Multi-Subaccount Permissions & Non-Custodial Copy Trading (v0.5.0)
 
@@ -229,3 +231,7 @@ The bridge waits `watch_interval` after finishing each cycle, so processing time
 - Exchange accounts have their own **Exchanges** tab.
 
 See [docs/LEADER_AUTOMATION.md](docs/LEADER_AUTOMATION.md) and [docs/VERIFIED_STATS.md](docs/VERIFIED_STATS.md).
+
+## Run on your own server (VPS)
+
+If you prefer not to keep your API keys on your computer, you can run the same bridge on a VPS that belongs to you, with Docker or systemd, the ports bound to localhost, and optional automatic HTTPS for TradingView. The server must be yours: never let a third party (including the leader or hifas) host your keys. See [docs/VPS_DEPLOY.md](docs/VPS_DEPLOY.md) · Español: [docs/VPS_DEPLOY.es.md](docs/VPS_DEPLOY.es.md).

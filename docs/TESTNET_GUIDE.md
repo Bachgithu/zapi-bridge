@@ -2,6 +2,8 @@
 
 Español: [TESTNET_GUIDE.es.md](TESTNET_GUIDE.es.md)
 
+To run these tests on your own VPS instead of your computer, set up the server first with [VPS_DEPLOY.md](VPS_DEPLOY.md), keep `"testnet"` enabled, and use the SSH tunnel to open the panel.
+
 The bridge has only been tested against simulated exchanges. Run this guide before using real funds.
 
 ## Available environments

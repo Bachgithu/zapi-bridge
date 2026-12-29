@@ -1,0 +1,34 @@
+# Never send secrets or local data to the Docker build context.
+.env
+.env.*
+**/.env
+**/.env.*
+config.local.json
+**/config.local.json
+runtime*/
+**/runtime*/
+data/
+*.db
+*.sqlite*
+*.jsonl
+.zapi-*
+*.pem
+*.key
+*.zip
+
+# Not needed in the image.
+.git
+.gitignore
+**/__pycache__
+*.pyc
+.venv/
+venv/
+tests/
+docs/
+deploy/
+*.md
+LICENSE
+Caddyfile
+docker-compose.yml
+start-*
+package_release.py

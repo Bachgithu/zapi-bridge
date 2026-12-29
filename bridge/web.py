@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .bind import bind_host
 from .security import Blocked, deny
 from .transport import TransportError
 
@@ -14,10 +15,10 @@ class LocalServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
 
-    def __init__(self, app, port=8787):
+    def __init__(self, app, port=8787, host=None):
         self.app = app
         self.csrf = secrets.token_urlsafe(32)
-        super().__init__(("127.0.0.1", port), Handler)
+        super().__init__((bind_host() if host is None else host, port), Handler)
 
     def server_bind(self):
         # Evitar resoluciones DNS inversas y mantener el enlace exclusivamente local.

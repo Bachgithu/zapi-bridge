@@ -2,6 +2,8 @@
 
 English: [TESTNET_GUIDE.md](TESTNET_GUIDE.md)
 
+Para hacer estas pruebas en tu propio VPS en vez de en tu computador, prepara primero el servidor con [VPS_DEPLOY.es.md](VPS_DEPLOY.es.md), mantén `"testnet"` activado y abre el panel con el túnel SSH.
+
 El puente solo se ha probado contra exchanges simulados. Haz esta guía antes de usar dinero real.
 
 ## Entornos disponibles
