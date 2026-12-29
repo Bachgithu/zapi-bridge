@@ -48,7 +48,7 @@ STRATEGY_KEYS = {
     "public_confirm",
     "public_confirm_testnet",
 } | GUARD_KEYS
-DEFAULT_HISTORY = 3
+DEFAULT_HISTORY = 8  # also the maximum; hifas follow tokens read <strategy>__h0..__h7
 
 
 def _check_pos(v, field, maximum=None):
@@ -226,7 +226,7 @@ class FollowerCopyRunner:
                     watch_head(self.ledger, self.source, strategy_service, scfg["stats_key"],
                                (self.cfg.get("copy_trading") or {}).get("leader_agent_id"), self.clock())
                 for old in R.missed_events(self.source, self.ledger, strategy_service, state,
-                                           scfg.get("history_slots", DEFAULT_HISTORY)):
+                                           scfg.get("history_slots", DEFAULT_HISTORY), adaptive=True):
                     done = self._process(strategy_service, scfg, old)
                     if done["decision"] in R.RETRY:
                         return done

@@ -70,6 +70,13 @@ class HttpTransport:
                 # hifas answers 451 when copy trading is not available from the client's country.
                 message = ("hifas bloqueó esta acción de copy trading por el país de esta conexión. "
                            "El exchange de la estrategia restringe ese país para este producto; revisa los términos del exchange")
+            if isinstance(url, str) and url.startswith("https://hifas.app/v1/bridge/read"):
+                if e.code == 428:
+                    message = ("hifas pausó la lectura: los términos de copy trading cambiaron y el agente debe "
+                               "aceptarlos de nuevo (POST /v1/copy-trading/attestations). Este token volverá a funcionar")
+                elif e.code == 402:
+                    message = ("hifas detuvo la lectura: la suscripción de pago de esta estrategia no está pagada "
+                               "o venció. Revisa /v1/follow-requests/<id>/subscription con tu agente")
             if url.startswith("https://api.github.com/"):
                 try:
                     raw_error = e.read(8192).decode("utf-8", "replace").lower()

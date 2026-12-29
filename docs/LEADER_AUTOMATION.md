@@ -27,7 +27,7 @@ Leader mode publishes to hifas, so it needs the **agent key** (`HIFAS_BRIDGE_AGE
 }
 ```
 
-Other options: `symbols` (default: the service's allowed symbols), `symbol_map` (e.g. `{"PF_XBTUSD": "BTCUSDT"}`), `group_window_s` (10), `settle_window_s` (2), `publish_without_stop` (false), `watch_transport` (`auto`|`poll`), `poll_interval_s` (5), `entry_ttl_s` (1800), `default_risk_pct`, `equity_override`, `include_equity_pct`, `max_signals_per_minute` (20), `history_slots` (3), `min_gap_s`, `execute_on_leader` (true), `max_entry_deviation_pct` (1), `public_stats`, `public_stats_scope`, `stats_key`.
+Other options: `symbols` (default: the service's allowed symbols), `symbol_map` (e.g. `{"PF_XBTUSD": "BTCUSDT"}`), `group_window_s` (10), `settle_window_s` (2), `publish_without_stop` (false), `watch_transport` (`auto`|`poll`), `poll_interval_s` (5), `entry_ttl_s` (1800), `default_risk_pct`, `equity_override`, `include_equity_pct`, `max_signals_per_minute` (20), `history_slots` (8), `min_gap_s`, `execute_on_leader` (true), `max_entry_deviation_pct` (1), `public_stats`, `public_stats_scope`, `stats_key`.
 
 ## 1. Auto-copy of manual trades
 
@@ -133,13 +133,14 @@ By default (`execute_on_leader: true`) every signal is also executed on the stra
 
 ## Delivery
 
-HEL keeps only the latest event per key. The leader also writes each event to a ring of `history_slots` keys (`<strategy>__h0`…) so followers recover events published between two reads. Leader and followers must use the same number. Each strategy then uses 1 + `history_slots` of the organization's 32 keys.
+HEL keeps only the latest event per key. The leader also writes each event to a ring of `history_slots` keys (`<strategy>__h0`…) so followers recover events published between two reads. The default is 8, which is also the maximum; `0` turns the ring off. The leader uses its own setting. A follower with any nonzero setting finds events in whatever ring size the leader used, including the earlier default of 3, so the two sides no longer need to match. Followers on older builds still need the same number as the leader. Each strategy uses 1 + `history_slots` keys of the organizational HEL quota (128 keys and 64 KiB per tool and organization); lower the value on the leader if you publish many strategies.
 
 ## Resumen en español
 
 - **Copia automática:** el puente lee tu cuenta de Binance, Kraken, Bybit, KuCoin o Coinbase y publica aperturas, cambios de SL/TP y cierres. Espera hasta 10 s el SL; sin SL no publica.
 - **Tamaño espejo:** `mirror_leader` usa el mismo % de riesgo (o de margen) que el líder.
 - **Señales:** webhook de TradingView y API local firmada con HMAC. Por defecto también se ejecutan en tu propia cuenta (`execute_on_leader`); si tu entrada falla, no se publica. Sin SL se rechazan salvo `publish_without_stop`.
+- **Eventos recientes:** `history_slots` vale 8 por defecto (el máximo). El seguidor encuentra los eventos aunque el líder use otro tamaño de anillo; `0` lo desactiva.
 - **Historial público:** `public_stats` publica las estadísticas en hifas. Ver VERIFIED_STATS.md.
 - **Límites diarios:** los define el líder; al alcanzarlos se pausan las entradas nuevas hasta el día siguiente.
 - **Seguidor:** omite entradas con más de 0,5 % de deslizamiento (o las convierte en límite) y puede dejar de copiar o reanudar cuando quiera.

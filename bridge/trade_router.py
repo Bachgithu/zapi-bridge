@@ -342,8 +342,22 @@ def resume_copying(cfg, ledger, strategy, account="follower_self"):
                          reason="Copia reanudada manualmente.")]
 
 
-def missed_events(source, ledger, strategy, state, slots):
-    """Older events kept in the leader's history ring, oldest first, when revisions were skipped."""
+MAX_HISTORY = 8
+LEGACY_HISTORY = 3  # default of earlier builds
+
+
+def _ring_order(r, slots, adaptive, known):
+    """Slot keys where revision r may be, most likely first."""
+    sizes = [known, slots, MAX_HISTORY, LEGACY_HISTORY, *range(MAX_HISTORY, 0, -1)] if adaptive else [slots]
+    return list(dict.fromkeys(n for n in sizes if n))
+
+
+def missed_events(source, ledger, strategy, state, slots, adaptive=False):
+    """Older events kept in the leader's history ring, oldest first, when revisions were skipped.
+
+    With adaptive, a leader using another ring size (for example the old default of 3) is still followed:
+    every slot is read at most once and an event counts only if it carries the exact revision sought.
+    """
     if not slots or not isinstance(state, dict) or type(state.get("revision")) is not int:
         return []
     last = Store(ledger).meta("rev:" + strategy)
@@ -353,19 +367,32 @@ def missed_events(source, ledger, strategy, state, slots):
     reader = getattr(source, "read_key", None) or source.read
     out = []
     from .policy import ApprovedState
-    for r in range(max(int(last) + 1, rev - slots + 1), rev):
-        key = history_key(strategy, r, slots)
-        try:
-            old = reader(key)
-        except (Blocked, TransportError):
+    cache, known = {}, None
+    span = MAX_HISTORY if adaptive else slots
+
+    def fetch(key):
+        if key not in cache:
+            try:
+                cache[key] = reader(key)
+            except (Blocked, TransportError):
+                cache[key] = None
+        return cache[key]
+
+    for r in range(max(int(last) + 1, rev - span + 1), rev):
+        for n in _ring_order(r, slots, adaptive, known):
+            key = history_key(strategy, r, n)
+            old = fetch(key)
+            if (isinstance(old, ApprovedState) and old.get("revision") == r and old.get("service") == key
+                    and isinstance(old.get("outbox"), dict) and old["outbox"].get("service") == key):
+                known = n
+                break
+        else:
             continue
-        if (isinstance(old, ApprovedState) and old.get("revision") == r and old.get("service") == key
-                and isinstance(old.get("outbox"), dict) and old["outbox"].get("service") == key):
-            # HEL stamps the slot's own name; provenance stays the one hifas recorded for the slot.
-            fixed = ApprovedState(old)
-            fixed.update(service=strategy, outbox={**old["outbox"], "service": strategy})
-            fixed.approval, fixed.published_at, fixed.publication_error = old.approval, old.published_at, old.publication_error
-            out.append(fixed)
+        # HEL stamps the slot's own name; provenance stays the one hifas recorded for the slot.
+        fixed = ApprovedState(old)
+        fixed.update(service=strategy, outbox={**old["outbox"], "service": strategy})
+        fixed.approval, fixed.published_at, fixed.publication_error = old.approval, old.published_at, old.publication_error
+        out.append(fixed)
     return out
 
 

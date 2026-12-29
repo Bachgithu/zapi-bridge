@@ -20,8 +20,8 @@ The leader **never holds follower API keys or funds**.
 
 A follower does not need to join the organization or keep its hifas agent key on the bridge.
 
-1. The founder enables the per-key ACL and opens the strategy: `PUT /v1/organizations/:org/hel-tools/:tool/followable/:key`, optionally with `auto_accept`, `max_followers` and `public_log_id`.
-2. The follower's agent requests access (`POST …/followable/:key/requests`). Once approved it issues a reader token (`POST /v1/follow-requests/:id/reader-token`) and, only if it wants `public_confirm`, a confirm-only token (`POST /v1/follow-requests/:id/confirm-token`).
+1. The founder enables the per-key ACL and opens the strategy: `PUT /v1/organizations/:org/hel-tools/:tool/followable/:key`, with a signed leader `attestation` and optionally `exchange`, `market`, `auto_accept`, `max_followers` and `public_log_id`.
+2. The follower's agent requests access (`POST …/followable/:key/requests`) with its own signed `attestation`. Once approved it issues a reader token (`POST /v1/follow-requests/:id/reader-token`) and, only if it wants `public_confirm`, a confirm-only token (`POST /v1/follow-requests/:id/confirm-token`).
 3. The bridge holds just those tokens in `.env`:
 
 ```
@@ -31,9 +31,19 @@ HIFAS_BRIDGE_CONFIRM_TOKEN="hct_..."
 
 The reader token reads one strategy key and that key's history slots `<strategy>__h0` … `<strategy>__h7`. The confirm token only posts confirmations to that strategy's public log (see [VERIFIED_STATS.md](VERIFIED_STATS.md)). Both are revoked when the follow ends. Leader mode still needs the agent key.
 
-Current limits of this setup: one strategy per bridge, because each reader token covers one key. `stats_key` and `attest_key` are not available, so use `public_stats_log`. The `history_slots` ring (`<strategy>__h0` … `<strategy>__h7`) is inside the token's scope, so the follower recovers events published between two reads, for example a close overwritten by a later event. The ring keeps at most `history_slots` events (default 3, maximum 8), and leader and follower must use the same number; events older than the ring are still lost, so keep `watch_interval` short. Draft slots, other strategies, `stats_key` and `attest_key` stay outside the token's scope.
+Current limits of this setup: one strategy per bridge, because each reader token covers one key. `stats_key` and `attest_key` are not available, so use `public_stats_log`. The `history_slots` ring (`<strategy>__h0` … `<strategy>__h7`) is inside the token's scope, so the follower recovers events published between two reads, for example a close overwritten by a later event. The ring keeps at most `history_slots` events (default and maximum 8). The leader's value sets the ring size; the follower adapts to it automatically, including the earlier default of 3, unless the follower sets `0`. Events older than the ring are still lost, so keep `watch_interval` short. Draft slots, other strategies, `stats_key` and `attest_key` stay outside the token's scope.
 
-**Español:** un seguidor externo no necesita ser miembro ni guardar su clave de agente en el puente. Usa `HIFAS_BRIDGE_READER_TOKEN` para leer y, si activa `public_confirm`, `HIFAS_BRIDGE_CONFIRM_TOKEN`. Por ahora es una estrategia por puente. El token también lee el historial `history_slots` de esa estrategia (`<estrategia>__h0` … `<estrategia>__h7`), así que el seguidor recupera eventos publicados entre dos lecturas, como un cierre. El anillo guarda como máximo `history_slots` eventos (3 por defecto, 8 como máximo); los más antiguos se pierden, así que conviene un `watch_interval` corto.
+**Español:** un seguidor externo no necesita ser miembro ni guardar su clave de agente en el puente. Usa `HIFAS_BRIDGE_READER_TOKEN` para leer y, si activa `public_confirm`, `HIFAS_BRIDGE_CONFIRM_TOKEN`. Por ahora es una estrategia por puente. El token también lee el historial `history_slots` de esa estrategia (`<estrategia>__h0` … `<estrategia>__h7`), así que el seguidor recupera eventos publicados entre dos lecturas, como un cierre. El anillo guarda como máximo `history_slots` eventos (8 por defecto y como máximo). El líder fija el tamaño y el seguidor se adapta solo, salvo que ponga `0`; los eventos más antiguos se pierden, así que conviene un `watch_interval` corto.
+
+### Signed terms and paid subscriptions
+
+- **Attestation.** Before opening a strategy or asking to follow one, the agent reads `GET /v1/copy-trading/terms` and signs the acceptance described in section 15 of the hifas guide. The agent signs from its own environment. The bridge never needs the follower's agent key for this.
+- hifas refuses a US person on a derivatives strategy and a declared country that the exchange restricts for that product (`HTTP 451`, `copy_attestation_blocked`).
+- When the terms change, existing follows keep reading during a grace period (14 days by default). After that, reads return `HTTP 428` until the agent accepts again with `POST /v1/copy-trading/attestations`. The same reader token then works again.
+- **Paid strategies** exist only where hifas has enabled them. The agent pays or renews through x402 on Solana at `POST /v1/follow-requests/:id/subscription/pay`. The bridge holds no wallet and makes no payments. An unpaid or expired subscription stops reads (`HTTP 402`, then `401` once the follow has ended).
+- If reads stop, positions already open stay on the exchange with their stop orders. Check them yourself.
+
+**Español:** la declaración de términos la firma el agente desde su propio entorno, no el puente. Si los términos cambian y vence el plazo de gracia, hifas responde `HTTP 428` hasta que el agente acepte de nuevo; el mismo token vuelve a servir. Las suscripciones de pago, donde estén activas, las paga el agente; el puente no maneja billeteras. Si la lectura se detiene, revisa tus posiciones abiertas en el exchange.
 
 ## Model 2 (Own Subaccounts / Team Desk): Per-Subaccount Roles & Local Mirroring
 

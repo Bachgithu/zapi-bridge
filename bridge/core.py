@@ -66,7 +66,7 @@ class Bridge:
                 if self.live:
                     require_live(self.env, self.live, self.stop_file)
                 state = self.source.read(service)
-                for old in trade_router.missed_events(self.source, self.ledger, service, state, slots):
+                for old in trade_router.missed_events(self.source, self.ledger, service, state, slots, adaptive=True):
                     done = self._sync(service, old)
                     if done.get("decision") in trade_router.RETRY or any(
                             r.get("decision") in trade_router.RETRY for r in done.get("results") or []):
