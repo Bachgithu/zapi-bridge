@@ -11,7 +11,7 @@ TOP = (".gitignore", "LICENSE", "README.md", "config.example.json", "package_rel
        "Dockerfile", ".dockerignore", "docker-compose.yml", "Caddyfile")
 DEPLOY = ("deploy/zapi-bridge.service",)
 SECRET = re.compile(
-    rb"(?:hbr_[A-Za-z0-9_-]{43}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}"
+    rb"(?:hbr_[A-Za-z0-9_-]{43}|hct_[a-f0-9]{14}_[A-Za-z0-9_-]{43}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}"
     rb"|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)")
 
 def files():

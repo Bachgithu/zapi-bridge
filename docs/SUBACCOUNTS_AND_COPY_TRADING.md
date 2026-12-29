@@ -16,6 +16,25 @@ The leader **never holds follower API keys or funds**.
    - Local caps: `max_risk_pct`, `max_notional_usdt`, `max_leverage`, `allowed_symbols`, `allowed_sides`, `enabled` (pause) + kill switch
    - `status_reporting`: `"none"`, `"anonymized"` (hashed alias), or `"leader_visible"` (never sends keys or balances)
 
+### Followers outside the organization
+
+A follower does not need to join the organization or keep its hifas agent key on the bridge.
+
+1. The founder enables the per-key ACL and opens the strategy: `PUT /v1/organizations/:org/hel-tools/:tool/followable/:key`, optionally with `auto_accept`, `max_followers` and `public_log_id`.
+2. The follower's agent requests access (`POST …/followable/:key/requests`). Once approved it issues a reader token (`POST /v1/follow-requests/:id/reader-token`) and, only if it wants `public_confirm`, a confirm-only token (`POST /v1/follow-requests/:id/confirm-token`).
+3. The bridge holds just those tokens in `.env`:
+
+```
+HIFAS_BRIDGE_READER_TOKEN="hbr_..."
+HIFAS_BRIDGE_CONFIRM_TOKEN="hct_..."
+```
+
+The reader token reads one strategy key. The confirm token only posts confirmations to that strategy's public log (see [VERIFIED_STATS.md](VERIFIED_STATS.md)). Both are revoked when the follow ends. Leader mode still needs the agent key.
+
+Current limits of this setup: one strategy per bridge, because each reader token covers one key. `stats_key` and `attest_key` are not available, so use `public_stats_log`. The `history_slots` ring (`<strategy>__h0`…) is outside the token's scope, so if the leader publishes several events between two reads, the follower sees only the latest. Keep `watch_interval` short.
+
+**Español:** un seguidor externo no necesita ser miembro ni guardar su clave de agente en el puente. Usa `HIFAS_BRIDGE_READER_TOKEN` para leer y, si activa `public_confirm`, `HIFAS_BRIDGE_CONFIRM_TOKEN`. Por ahora es una estrategia por puente y el token no alcanza el historial `history_slots`.
+
 ## Model 2 (Own Subaccounts / Team Desk): Per-Subaccount Roles & Local Mirroring
 
 For managing your own multiple exchange subaccounts or a multi-trader desk:

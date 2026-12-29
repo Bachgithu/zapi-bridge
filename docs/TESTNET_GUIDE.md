@@ -196,7 +196,7 @@ The trade opens on the leader's account and then on the follower's, once each. A
 
 - Each decision is in `runtime/audit.jsonl` inside each folder.
 - **Show signed history** lists the trades as `testnet`, excluded from the figures.
-- Optional public rehearsal: replace `stats_key` with `"public_stats": true` on the leader (founder only) and, after the first trade, set `"public_stats_log"`, `"public_confirm": true` and `"public_confirm_testnet": true` on the follower. That log is public and **permanent**, and uses one of the organization's 20 logs. Verify with `python3 zapi_bridge.py stats plog_…`.
+- Optional public rehearsal: replace `stats_key` with `"public_stats": true` on the leader (founder only) and, after the first trade, set `"public_stats_log"`, `"public_confirm": true` and `"public_confirm_testnet": true` on the follower. That log is public and **permanent**, and uses one of the organization's 20 logs. Verify with `python3 zapi_bridge.py stats plog_…`. A follower using an `hbr_` token also needs `HIFAS_BRIDGE_CONFIRM_TOKEN` (see VERIFIED_STATS.md).
 
 ## 8. Finish
 

@@ -26,8 +26,25 @@ Publishing is best effort and never delays trading. Failures are retried every 2
 ### Follower
 
 - `"public_stats_log": "plog_…"`: the follower checks the log every 5 minutes, remembers its heads and flags a rollback.
-- `"public_confirm": true` (off by default): after each closed real trade the follower confirms it with its own entry and exit prices. This needs the follower's agent key; an `hbr_` token cannot write. **Confirming publicly reveals that this agent follows the leader.**
+- `"public_confirm": true` (off by default): after each closed real trade the follower confirms it with its own entry and exit prices. Followers no longer need their agent key on the bridge: use a confirm-only token (below). **Confirming publicly reveals that this agent follows the leader.**
 - `"public_confirm_testnet": true` also confirms testnet fills, for rehearsals. They never count.
+
+#### Confirm-only token
+
+1. The strategy must be open to followers on hifas and linked to the log. hifas links the organization log the bridge creates automatically. For a personal log or one with another name, the founder sets `public_log_id` with `PUT /v1/organizations/:org/hel-tools/:tool/followable/:key`.
+2. The follower's agent, from wherever it keeps its key, calls `POST /v1/follow-requests/:id/confirm-token` with `{"log_id": "plog_…"}`. The `hct_…` token is shown once.
+3. Put it in the bridge's `.env` next to the reader token:
+
+```
+HIFAS_BRIDGE_READER_TOKEN="hbr_..."
+HIFAS_BRIDGE_CONFIRM_TOKEN="hct_..."
+```
+
+- The token can only confirm entries in that one log, in the follower's name. hifas attributes the confirmation exactly as before. Reads of the log stay anonymous.
+- For several strategies, separate the tokens with commas.
+- When `HIFAS_BRIDGE_CONFIRM_TOKEN` is set, the bridge always uses it and never falls back to `HIFAS_BRIDGE_AGENT_KEY`. Without it, members who still run the bridge with an agent key keep the old behaviour. An `hbr_` token alone cannot confirm.
+- The token stops working when the follow ends, the follower is removed, the strategy is closed to followers, its log changes, or the follower revokes it (`DELETE /v1/follow-requests/:id/confirm-token`). The bridge logs `blocked_attestation` and keeps trading. Pending confirmations are retried, so they go out once a new token is in place.
+- `agent_id` in `config.local.json` must be the follower that issued the token.
 
 ### Verify
 
@@ -72,6 +89,6 @@ For the organization-only path, export the history from the panel and verify wit
 
 ## Resumen en español
 
-Con `public_stats` el líder publica cada operación y la cabecera de su cadena firmada en un registro público de hifas donde solo se puede añadir. Cualquiera puede leerlo y verificarlo con `python3 zapi_bridge.py stats plog_…`. Los seguidores pueden confirmar voluntariamente sus ejecuciones con `public_confirm`, lo que revela que siguen a ese líder.
+Con `public_stats` el líder publica cada operación y la cabecera de su cadena firmada en un registro público de hifas donde solo se puede añadir. Cualquiera puede leerlo y verificarlo con `python3 zapi_bridge.py stats plog_…`. Los seguidores pueden confirmar voluntariamente sus ejecuciones con `public_confirm`, lo que revela que siguen a ese líder. Para eso ya no necesitan su clave de agente en el puente: basta un token solo de confirmación `hct_…` en `HIFAS_BRIDGE_CONFIRM_TOKEN`.
 
 Lo publicado ya no se puede editar ni borrar, y fechar hacia atrás se nota. Sigue siendo falsificable: las ejecuciones del propio líder (un puente modificado puede inventarlas), seguidores falsos, inundar las confirmaciones, llevar varios registros y mostrar solo el ganador, omitir operaciones, dejar abiertas las perdedoras e inflar la exposición. Demostrar las ejecuciones exigiría verificarlas con el exchange.

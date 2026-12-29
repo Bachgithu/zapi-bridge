@@ -1,4 +1,5 @@
 import os
+import re
 import stat
 from pathlib import Path
 
@@ -17,6 +18,26 @@ def unwrap(o):
     return o
 
 READER_ENV = "HIFAS_BRIDGE_READER_TOKEN"
+CONFIRM_ENV = "HIFAS_BRIDGE_CONFIRM_TOKEN"
+CONFIRM_RE = re.compile(r"hct_([a-f0-9]{14})_[A-Za-z0-9_-]{43}")
+
+
+def load_confirm_tokens(env=None):
+    """Confirm-only tokens by public log id. Error messages never echo the value."""
+    raw = ((env or {}).get(CONFIRM_ENV) or "").strip()
+    if not raw:
+        return {}
+    out = {}
+    for part in raw.split(","):
+        token = part.strip()
+        m = CONFIRM_RE.fullmatch(token)
+        if not m:
+            deny("blocked_credentials", CONFIRM_ENV + " debe contener tokens de confirmación hct_ separados por comas.")
+        log_id = "plog_" + m.group(1)
+        if log_id in out:
+            deny("blocked_credentials", CONFIRM_ENV + " contiene dos tokens para el mismo registro.")
+        out[log_id] = token
+    return out
 
 def load_agent_key(env=None):
     env = os.environ if env is None else env
@@ -29,6 +50,8 @@ def load_agent_key(env=None):
             deny("blocked_credentials", "HIFAS_BRIDGE_READER_TOKEN debe contener un token de lectura hbr_.")
         return reader
     direct = env.get("HIFAS_BRIDGE_AGENT_KEY")
+    if direct and direct.strip().startswith("hct_"):
+        deny("blocked_credentials", "El token hct_ va en " + CONFIRM_ENV + "; para leer usa un token hbr_.")
     path = env.get("HIFAS_BRIDGE_AGENT_KEY_FILE")
     if direct and path:
         deny("blocked_credentials", "Configura una sola fuente para la clave del agente.")

@@ -47,7 +47,7 @@ class Bridge:
             out = trade_router.monitor_all(self.cfg, self.ledger, self.adapters, self.clock)
             if out:
                 from .copy_trade import attest_all
-                attest_all(self.cfg, self.ledger, self.source, self.live, self.clock)
+                attest_all(self.cfg, self.ledger, self.source, self.live, self.clock, self.env)
             return out
 
     def sync(self, service):

@@ -324,7 +324,7 @@ HEX_RE = re.compile(
     r"|\b(?:bc1|tb1)[a-z0-9]{20,}\b"
     r"|\b[13][a-km-zA-HJ-NP-Z1-9]{25,34}\b"
     r"|\b[1-9A-HJ-NP-Za-km-z]{32,44}\b"
-    r"|\b(?:ghp|gho|ghu|ghs|github_pat|sk|xoxb|xoxp|hbr)[_-][A-Za-z0-9_-]{8,}"
+    r"|\b(?:ghp|gho|ghu|ghs|github_pat|sk|xoxb|xoxp|hbr|hct)[_-][A-Za-z0-9_-]{8,}"
     r")"
 )
 MENTION_RE = re.compile(r"[@＠﹫]")

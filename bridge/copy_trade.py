@@ -235,7 +235,7 @@ class FollowerCopyRunner:
                     from . import public_stats as PS
                     PS.watch(self.ledger, self.source, strategy_service, scfg["public_stats_log"],
                              ct.get("leader_agent_id"), self.clock())
-                    PS.confirm_closed(self.cfg, self.ledger, self.source, strategy_service, scfg, self.clock())
+                    PS.confirm_closed(self.cfg, self.ledger, self.source, strategy_service, scfg, self.clock(), self.env)
                 return out
             except (PolicyBlocked, Blocked) as e:
                 return self.ledger.audit(e.decision, service=target_service, strategy=strategy_service, reason=e.reason)
@@ -333,11 +333,11 @@ class FollowerCopyRunner:
                 require_live(self.env, self.live, self.stop_file)
             out = R.monitor_all(self.cfg, self.ledger, self.adapters, self.clock)
             if out:
-                attest_all(self.cfg, self.ledger, self.source, self.live, self.clock)
+                attest_all(self.cfg, self.ledger, self.source, self.live, self.clock, self.env)
             return out
 
 
-def attest_all(cfg, ledger, source, live, clock=time.time):
+def attest_all(cfg, ledger, source, live, clock=time.time, env=None):
     if not live:
         return
     for s, c in R.copy_strategies(cfg).items():
@@ -346,4 +346,4 @@ def attest_all(cfg, ledger, source, live, clock=time.time):
             publish_attestation(ledger, source, s, c["attest_key"], clock())
         if c.get("public_confirm"):
             from .public_stats import confirm_closed
-            confirm_closed(cfg, ledger, source, s, c, clock())
+            confirm_closed(cfg, ledger, source, s, c, clock(), env)

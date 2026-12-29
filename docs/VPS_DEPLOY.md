@@ -109,6 +109,15 @@ ls -l data/.env      # -rw-------
 
 The bridge also tightens the permissions itself when it reads the file. Do not put keys in `config.local.json`, in shell history, or in chat messages.
 
+**hifas credentials for followers.** Do not store the full hifas agent key on a follower's server. Issue scoped tokens from the machine that holds the agent key and put only these in `.env`:
+
+```
+HIFAS_BRIDGE_READER_TOKEN="hbr_..."
+HIFAS_BRIDGE_CONFIRM_TOKEN="hct_..."
+```
+
+`HIFAS_BRIDGE_CONFIRM_TOKEN` is needed only with `public_confirm`. It can do nothing but confirm entries in one public log. If the server is compromised, revoke both tokens from hifas (`DELETE /v1/follow-requests/:id/reader-token` and `…/confirm-token`). Only leader mode needs `HIFAS_BRIDGE_AGENT_KEY`. See [VERIFIED_STATS.md](VERIFIED_STATS.md).
+
 ## 4. Install with Docker
 
 Install Docker Engine with the Compose plugin from Docker's official instructions for Ubuntu/Debian, then allow your user to run it (`sudo usermod -aG docker jonathan`, then log out and in). Membership in the `docker` group is equivalent to root on that server.

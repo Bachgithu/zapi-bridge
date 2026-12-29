@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 
 from . import ed25519
 from . import stats as S
-from .hifas import BASE, unwrap
+from .hifas import BASE, CONFIRM_ENV, load_confirm_tokens, unwrap
 from .rest import strict_json
 from .security import Blocked, deny
 from .trade_engine import Store
@@ -110,10 +110,11 @@ def _check_row(log, r):
 
 
 class PublicLog:
-    """Reads are anonymous; only appends and confirmations carry the agent key."""
+    """Reads are anonymous; only appends and confirmations carry a credential."""
 
     def __init__(self, transport, source=None):
         self.transport, self.source = transport, source
+        self._confirm_token = self._confirm_agent = None
 
     @classmethod
     def of(cls, source):
@@ -187,8 +188,22 @@ class PublicLog:
         return r
 
     def confirm(self, log, r, payload):
-        return _check_row(log, self._post(f"/{log['id']}/entries/{r['id']}/confirmations",
-                                          {"entry_hash": r["hash"], "payload_json": S.canon(payload).decode()}).get("confirmation"))
+        path = f"/{log['id']}/entries/{r['id']}/confirmations"
+        body = {"entry_hash": r["hash"], "payload_json": S.canon(payload).decode()}
+        if self._confirm_token is None:
+            return _check_row(log, self._post(path, body).get("confirmation"))
+        # The only request that ever carries the confirm-only token.
+        out = unwrap(self.transport.request("POST", BASE + "/v1/public-logs" + path,
+                                            headers={"Authorization": "Bearer " + self._confirm_token}, body=body))
+        if not isinstance(out, dict):
+            _bad("respuesta no válida.")
+        row = _check_row(log, out.get("confirmation"))
+        if row.get("confirms_entry_id") != r["id"]:
+            _bad("la confirmación corresponde a otra entrada.")
+        if isinstance(self._confirm_agent, str) and AGENT_RE.fullmatch(self._confirm_agent) \
+                and row["author_agent_id"] != self._confirm_agent:
+            deny("blocked_credentials", CONFIRM_ENV + " pertenece a un agente distinto de agent_id.")
+        return row
 
 
 # ------------------------------------------------------------------ leader
@@ -352,7 +367,7 @@ def _eligible(t, testnet):
     return bool(testnet) and not t.get("simulated") and "@" in str(t.get("venue", ""))
 
 
-def confirm_closed(cfg, ledger, source, s, c, now):
+def confirm_closed(cfg, ledger, source, s, c, now, env=None):
     """Opt-in: confirm each closed copied trade with this follower's own fill prices. Best effort."""
     log_id, leader = c.get("public_stats_log"), (cfg.get("copy_trading") or {}).get("leader_agent_id")
     if not (log_id and c.get("public_confirm")):
@@ -368,11 +383,17 @@ def confirm_closed(cfg, ledger, source, s, c, now):
             todo.append((k, t, entry, exit_))
     if not todo or not _due(store, "plog_try:" + s, now, RETRY_S):
         return 0
-    sent = 0
+    sent, token = 0, None
     try:
-        if hasattr(source, "can_write") and not source.can_write():
-            deny("blocked_credentials", "Confirmar en el registro público requiere la clave del agente (no un token hbr_).")
+        # Once a confirm-only token is configured, the agent key is never used to confirm.
+        tokens = load_confirm_tokens(env)
+        token = tokens.get(log_id)
+        if tokens and not token:
+            deny("blocked_credentials", f"Falta en {CONFIRM_ENV} un token de confirmación para {log_id}.")
+        if not token and hasattr(source, "can_write") and not source.can_write():
+            deny("blocked_credentials", f"Confirmar en el registro público requiere {CONFIRM_ENV} (un token hbr_ no puede escribir).")
         client = PublicLog.of(source)
+        client._confirm_token, client._confirm_agent = token, cfg.get("agent_id")
         log = _pinned(client, store, s, log_id)
         for k, t, entry, exit_ in todo[:5]:
             rows, _ = client.rows(log, ref="close:" + t["id"], limit=1)
@@ -397,7 +418,11 @@ def confirm_closed(cfg, ledger, source, s, c, now):
     except Blocked as e:
         _complain(ledger, store, s, "blocked_attestation", e.reason)
     except TransportError as e:
-        _complain(ledger, store, s, "blocked_attestation", f"No se pudo publicar la confirmación pública: {e}")
+        if token and e.status == 401:
+            _complain(ledger, store, s, "blocked_attestation",
+                      f"hifas rechazó {CONFIRM_ENV}: está revocado o ya no es válido. Emite uno nuevo.")
+        else:
+            _complain(ledger, store, s, "blocked_attestation", f"No se pudo publicar la confirmación pública: {e}")
     except (KeyError, TypeError, ValueError, AttributeError):
         _complain(ledger, store, s, "blocked_attestation", "Respuesta inesperada del registro público.")
     if sent:

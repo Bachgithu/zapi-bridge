@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .adapters import DryRunAdapter, GitHubIssuesAdapter, GoogleCalendarAdapter
 from .core import Bridge
-from .hifas import HifasSource, READER_ENV, load_agent_key
+from .hifas import CONFIRM_ENV, HifasSource, READER_ENV, load_agent_key
 from .ledger import Ledger, append_startup_audit
 from .security import (
     Blocked, SERVICES, deny, telegram_env_name, validate_config, _no_duplicates,
@@ -46,7 +46,7 @@ CONFIG_KEYS = {
     "owner_agent_id", "subaccounts", "rate_limit_scope", "copy_trading", "trading_profiles", "leader", "testnet",
 } | {f for fields in SERVICE_FIELDS.values() for f in fields} | {"service_adapters"}
 
-SECRET_ENVS = set(SECRETS.values()) | {READER_ENV}
+SECRET_ENVS = set(SECRETS.values()) | {READER_ENV, CONFIRM_ENV}
 BINANCE_ENVS = {"BINANCE_API_KEY", "BINANCE_API_SECRET", "BINANCE_BASE_URL", "BINANCE_PROXY_URL"}
 EXCHANGE_ENVS = {
     "BINANCE_FUTURES_API_KEY", "BINANCE_FUTURES_API_SECRET", "BINANCE_FUTURES_BASE_URL",
@@ -90,6 +90,8 @@ def secret_values(env):
         # muestra "[oculto]" en lugar del servidor guardado.
         if v and k != "BRIDGE_ENABLED" and not k.endswith("_BASE_URL") and k not in _X.PUBLIC_ENVS:
             out.append(v)
+            if k == CONFIRM_ENV:
+                out.extend(x.strip() for x in v.split(",") if x.strip())
             if k.endswith("COINBASE_API_SECRET"):
                 from .es256 import normalize_pem
                 out.extend(x for x in normalize_pem(v).split() if len(x) > 16 and "PRIVATE" not in x)
@@ -105,7 +107,7 @@ def secret_values(env):
 
 SECRET_PATTERNS = re.compile(
     r"(?:[0-9]{5,}:[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
-    r"|hbr_[A-Za-z0-9_-]{16,}|ya29\.[A-Za-z0-9_-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)")
+    r"|hbr_[A-Za-z0-9_-]{16,}|hct_[A-Za-z0-9_-]{16,}|ya29\.[A-Za-z0-9_-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)")
 
 def parse_json(raw):
     try:
@@ -916,6 +918,8 @@ class App:
                 if name == "hifas":
                     env.pop(SECRETS["hifas"], None)
                     env.pop(READER_ENV, None)
+                    if not clear and value.startswith("hct_"):
+                        deny("blocked_credentials", "El token de confirmación hct_ va en " + CONFIRM_ENV + " dentro de .env.")
                     if not clear and value.startswith("hbr_"):
                         key = READER_ENV
                 if clear:

@@ -26,7 +26,7 @@ REST_KEYS = {
 }
 RESERVED_ENVS = {
     "BRIDGE_ENABLED", "TELEGRAM_BOT_TOKEN", "ZAPI_TELEGRAM_BOT_TOKEN", "ZAPI_DEMO_TELEGRAM_BOT_TOKEN",
-    "HIFAS_BRIDGE_AGENT_KEY", "HIFAS_BRIDGE_AGENT_KEY_FILE", "HIFAS_BRIDGE_READER_TOKEN",
+    "HIFAS_BRIDGE_AGENT_KEY", "HIFAS_BRIDGE_AGENT_KEY_FILE", "HIFAS_BRIDGE_READER_TOKEN", "HIFAS_BRIDGE_CONFIRM_TOKEN",
     "HIFAS_BRIDGE_GITHUB_TOKEN", "HIFAS_BRIDGE_GOOGLE_ACCESS_TOKEN", "ZAPI_WEBHOOK_SECRET",
     "BINANCE_API_KEY", "BINANCE_API_SECRET", "BINANCE_BASE_URL", "BINANCE_PROXY_URL",
     "BINANCE_SUB_API_KEY", "BINANCE_SUB_API_SECRET",
@@ -122,7 +122,7 @@ def sanitize_generic(service, raw):
         deny("blocked_sanitizer", "Registro ausente o demasiado largo.")
     from .security import TELEGRAM_TOKEN_RE
     secret_re = re.compile(
-        r"(?:hbr_[A-Za-z0-9_-]{8,}|msl_[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|"
+        r"(?:hbr_[A-Za-z0-9_-]{8,}|hct_[A-Za-z0-9_-]{8,}|msl_[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|"
         r"github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|"
         r"-----BEGIN [A-Z ]*PRIVATE KEY-----)")
 

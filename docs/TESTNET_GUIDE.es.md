@@ -196,7 +196,7 @@ La operación se abre en la cuenta del líder y luego en la del seguidor, una so
 
 - Cada decisión queda en `runtime/audit.jsonl` dentro de cada carpeta.
 - **Ver historial firmado** muestra las operaciones como `testnet`, excluidas de las cifras.
-- Ensayo público opcional: cambia `stats_key` por `"public_stats": true` en el líder (solo el fundador) y, tras la primera operación, pon en el seguidor `"public_stats_log"`, `"public_confirm": true` y `"public_confirm_testnet": true`. Ese registro es público y **permanente**, y ocupa uno de los 20 de la organización. Verifícalo con `python3 zapi_bridge.py stats plog_…`.
+- Ensayo público opcional: cambia `stats_key` por `"public_stats": true` en el líder (solo el fundador) y, tras la primera operación, pon en el seguidor `"public_stats_log"`, `"public_confirm": true` y `"public_confirm_testnet": true`. Ese registro es público y **permanente**, y ocupa uno de los 20 de la organización. Verifícalo con `python3 zapi_bridge.py stats plog_…`. Un seguidor con token `hbr_` necesita además `HIFAS_BRIDGE_CONFIRM_TOKEN` (ver VERIFIED_STATS.md).
 
 ## 8. Termina
 

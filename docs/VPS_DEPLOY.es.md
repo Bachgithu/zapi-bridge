@@ -109,6 +109,15 @@ ls -l data/.env      # -rw-------
 
 El puente también ajusta los permisos al leer el archivo. No pongas claves en `config.local.json`, en el historial de la terminal ni en mensajes de chat.
 
+**Credenciales de hifas para seguidores.** No guardes la clave completa del agente en el servidor de un seguidor. Emite tokens limitados desde donde esté esa clave y pon solo estos en `.env`:
+
+```
+HIFAS_BRIDGE_READER_TOKEN="hbr_..."
+HIFAS_BRIDGE_CONFIRM_TOKEN="hct_..."
+```
+
+`HIFAS_BRIDGE_CONFIRM_TOKEN` solo hace falta con `public_confirm` y no puede hacer nada más que confirmar entradas de un registro público. Si el servidor queda comprometido, revoca ambos tokens en hifas (`DELETE /v1/follow-requests/:id/reader-token` y `…/confirm-token`). Solo el modo líder necesita `HIFAS_BRIDGE_AGENT_KEY`. Más detalles en [VERIFIED_STATS.md](VERIFIED_STATS.md).
+
 ## 4. Instalar con Docker
 
 Instala Docker Engine con el plugin Compose siguiendo las instrucciones oficiales de Docker para Ubuntu/Debian, y permite que tu usuario lo use (`sudo usermod -aG docker jonathan`; luego cierra sesión y vuelve a entrar). Pertenecer al grupo `docker` equivale a ser root en ese servidor.
