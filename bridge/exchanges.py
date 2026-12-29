@@ -22,6 +22,54 @@ DECIMAL_RE = re.compile(r"(?:0|[1-9][0-9]{0,17})(?:\.[0-9]{1,18})?")
 BALANCE_RE = re.compile(r"-?[0-9]{1,30}(?:\.[0-9]{1,30})?")
 
 MORE_KINDS = ("bybit_spot", "bybit_futures", "kucoin_spot", "kucoin_futures", "coinbase_spot")
+
+# ---------------------------------------------------------------------------
+# Adapters disabled in this release (for maintainers).
+# Bybit, KuCoin and Coinbase are in the source tree but have not passed a
+# real-money test yet, so v0.5.0 ships with them turned off: their services
+# refuse to run, the panel shows them as "coming soon", check-keys does not
+# contact them and their leader watchers do not start.
+# To enable one after its real-money verification, remove it from
+# UNVERIFIED_ADAPTERS below. This is deliberately the only switch: there is no
+# environment variable, config key or panel option that turns them on.
+UNVERIFIED_ADAPTERS = ("bybit_spot", "bybit_futures", "kucoin_spot", "kucoin_futures", "coinbase_spot")
+_DISABLED_NAMES = {"bybit_spot": "Bybit Spot", "bybit_futures": "Bybit Futures", "kucoin_spot": "KuCoin Spot",
+                   "kucoin_futures": "KuCoin Futures", "coinbase_spot": "Coinbase Spot"}
+
+
+def adapter_disabled(kind):
+    return kind in UNVERIFIED_ADAPTERS
+
+
+def disabled_message(kind):
+    name = _DISABLED_NAMES.get(kind, str(kind))
+    return (f"{name} aún no está disponible, pendiente de verificación con dinero real. / "
+            f"{name} is not yet available, pending real-money verification.")
+
+
+def require_enabled(kind):
+    if adapter_disabled(kind):
+        from .security import deny
+        deny("blocked_unavailable", disabled_message(kind))
+
+
+class UnavailableAdapter:
+    """Stands in for a disabled exchange adapter: every operation is refused with a clear message."""
+    unavailable = True
+
+    def __init__(self, kind, service=None):
+        self.kind, self.service = kind, service
+        self.operations = []
+        self.message = None
+
+    def _refuse(self, *args, **kwargs):
+        require_enabled(self.kind)
+
+    preflight_order = preview = create = update = delete = restore = check_account = _refuse
+
+    def trade_venue(self):
+        require_enabled(self.kind)
+# ---------------------------------------------------------------------------
 EXCHANGE_KINDS = ("binance_futures", "kraken_spot", "kraken_futures") + MORE_KINDS
 EXCHANGE_ENVS = {
     "BINANCE_FUTURES_API_KEY", "BINANCE_FUTURES_API_SECRET", "BINANCE_FUTURES_BASE_URL",

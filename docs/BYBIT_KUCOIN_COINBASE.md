@@ -1,4 +1,8 @@
-# Bybit, KuCoin and Coinbase
+# Bybit, KuCoin and Coinbase (coming soon, disabled)
+
+> **Coming soon (disabled in v0.5.0).** The Bybit, KuCoin and Coinbase adapters are included in the source but **turned off** until they pass a real-money test. Their services refuse to run with "not yet available, pending real-money verification", the panel shows them as **Coming soon**, `check-keys` does not contact them, and their leader watchers do not start. Binance (spot and futures) and Kraken (spot and futures) are available.
+>
+> For maintainers: the only switch is the constant `UNVERIFIED_ADAPTERS` in `bridge/exchanges.py`. Remove an adapter from that tuple to enable it after its real-money verification. There is no environment variable, configuration key or panel option that turns these adapters on.
 
 > Verified with mocked private responses and live **public** endpoints only. No authenticated order has been placed. Follow [the low-amount live test](PRUEBA_REAL_MONTO_BAJO.es.md) (Spanish) before relying on these adapters.
 

@@ -1,5 +1,7 @@
 # Prueba real con monto bajo
 
+> **Próximamente (desactivados en la v0.5.0).** Los adaptadores de Bybit, KuCoin y Coinbase están en el código pero **apagados** hasta que pasen una prueba con dinero real. Sus servicios se niegan a funcionar con el mensaje "aún no está disponible, pendiente de verificación con dinero real", el panel los muestra como **Próximamente**, `check-keys` no los consulta y sus vigilantes de líder no arrancan. Binance (spot y futuros) y Kraken (spot y futuros) sí están disponibles. Esta guía es para los mantenedores cuando hagan esa prueba; con la versión publicada, `check-keys` y los servicios de estos exchanges responden que aún no están disponibles.
+
 Los adaptadores de Bybit, KuCoin y Coinbase solo se han probado con respuestas simuladas. Haz esta prueba en un exchange a la vez y quédate mirando la cuenta.
 
 1. **Prepara la cuenta.** Deja poco saldo (unos 30 USD) en una subcuenta o portafolio aparte. Usa claves solo de lectura y trading, sin retiros ni transferencias. En futuros activa el modo One-way. Guarda las claves en la pestaña **Exchanges** o en `.env` (`BYBIT_API_KEY`, `BYBIT_API_SECRET`, `KUCOIN_API_KEY`, `KUCOIN_API_SECRET`, `KUCOIN_API_PASSPHRASE`, `COINBASE_API_KEY`, `COINBASE_API_SECRET`).

@@ -137,6 +137,10 @@ def _secrets(env):
 def check(group, env_path, prefix=None, http=None, clock=time.time, testnet=False):
     kind = GROUPS[group][0]
     out = {"exchange": group, "ok": False, "base_url": None, "warnings": [], "dangerous": []}
+    from .exchanges import adapter_disabled, disabled_message
+    if adapter_disabled(kind):
+        out.update(error=disabled_message(kind), disabled=True, balances=[])
+        return out
     hidden = []
     try:
         env = read_env_file(env_path)

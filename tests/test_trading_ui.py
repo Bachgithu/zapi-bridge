@@ -107,8 +107,13 @@ class TradingUITests(unittest.TestCase):
 
     def test_more_exchanges_offered(self):
         async def go(cdp):
-            await self.wait_for(cdp, "!!document.getElementById('secret-coinbase_secret')")
-            self.assertTrue(await cdp.js("!!document.getElementById('secret-kucoin_passphrase')"))
+            # v0.5.0: Bybit, KuCoin and Coinbase are shown as "coming soon", without credential fields.
+            await self.wait_for(cdp, "document.querySelectorAll('#exchange-grid article').length >= 7")
+            text = await cdp.js("document.getElementById('exchange-grid').textContent")
+            self.assertIn("Coming soon", text) if "Coming soon" in text else self.assertIn("Próximamente", text)
+            self.assertFalse(await cdp.js("!!document.getElementById('secret-coinbase_secret')"))
+            self.assertFalse(await cdp.js("!!document.getElementById('secret-kucoin_passphrase')"))
+            self.assertTrue(await cdp.js("document.getElementById('enable-custom-servicio_coinbase_spot').disabled"))
             c = json.loads(await cdp.js("JSON.stringify(collect())"))
             self.assertNotIn("servicio_coinbase_spot", c["service_adapters"])
             self.panel.app.save_config(c)

@@ -667,7 +667,10 @@ class App:
             kind = cfg.get("service_adapters", {}).get(service, {}).get("adapter")
             cls = BinanceAdapter if kind == "binance_spot" else \
                 adapter_class(kind) if kind in ("binance_futures", "kraken_spot", "kraken_futures") + _MORE_KINDS else None
-            if cls:
+            from .exchanges import UnavailableAdapter, adapter_disabled
+            if cls and adapter_disabled(kind):
+                out[service] = UnavailableAdapter(kind, service)
+            elif cls:
                 out[service] = cls(cfg, service, env_path=self.env_path, env=env, live=True, stop_file=stop, ledger=ledger)
         return out
 
@@ -865,6 +868,8 @@ class App:
         cls = adapter_class(adapter)
         if cls is None:
             deny("blocked_allowlist", "Adaptador de exchange no válido.")
+        from .exchanges import require_enabled
+        require_enabled(adapter)
         if adapter in _MORE_KINDS:
             from .check_keys import check_account
             from .testnet import enabled as _tn
@@ -1011,6 +1016,9 @@ class App:
                         from .binance import base_url
                         base_url(env)
                     if options.get("adapter") in ("binance_futures", "kraken_spot", "kraken_futures") + _MORE_KINDS:
+                        from .exchanges import adapter_disabled
+                        if adapter_disabled(options["adapter"]):
+                            continue
                         if options["adapter"] in _MORE_KINDS:
                             from .testnet import enabled as _tn, guard_env
                             from types import SimpleNamespace
@@ -1093,7 +1101,10 @@ class App:
                                     cfg, service, env_path=self.env_path, env=env, live=True,
                                     stop_file=stop, ledger=ledger)
                             elif kind in ("binance_futures", "kraken_spot", "kraken_futures") + _MORE_KINDS:
-                                from .exchanges import adapter_class
+                                from .exchanges import UnavailableAdapter, adapter_class, adapter_disabled
+                                if adapter_disabled(kind):
+                                    adapters[service] = UnavailableAdapter(kind, service)
+                                    continue
                                 adapters[service] = adapter_class(kind)(
                                     cfg, service, env_path=self.env_path, env=env, live=True,
                                     stop_file=stop, ledger=ledger)
@@ -1423,6 +1434,7 @@ class App:
         from .binance import DEFAULT_BASE_URL
         return self.redact({
             "version": VERSION,
+            "disabled_adapters": list(__import__("bridge.exchanges", fromlist=["UNVERIFIED_ADAPTERS"]).UNVERIFIED_ADAPTERS),
             "binance_connection": {"base_url": env.get("BINANCE_BASE_URL") or DEFAULT_BASE_URL},
             "exchange_connections": exchange_connections,
             "config": cfg,

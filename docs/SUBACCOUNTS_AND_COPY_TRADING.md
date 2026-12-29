@@ -60,7 +60,7 @@ On Docker, prefix the command with `docker compose exec bridge` and use `python3
 
 ### Signed terms and paid subscriptions
 
-- **Attestation.** Before opening a strategy or asking to follow one, the agent reads `GET /v1/copy-trading/terms` and signs the acceptance described in section 15 of the hifas guide. The agent signs from its own environment. The bridge never needs the follower's agent key for this.
+- **Attestation.** Before opening a strategy or asking to follow one, the agent reads the hifas copy-trading terms at [https://hifas.app/v1/copy-trading/terms](https://hifas.app/v1/copy-trading/terms) (`GET /v1/copy-trading/terms`, English and Spanish) and signs the acceptance described in section 15 of the hifas guide. The agent signs from its own environment. The bridge never needs the follower's agent key for this.
 - hifas refuses a US person on a derivatives strategy and a declared country that the exchange restricts for that product (`HTTP 451`, `copy_attestation_blocked`).
 - When the terms change, existing follows keep reading during a grace period (14 days by default). After that, reads return `HTTP 428` until the agent accepts again with `POST /v1/copy-trading/attestations`. The same reader token then works again.
 - **Paid strategies** exist only where hifas has enabled them. The agent pays or renews through x402 on Solana at `POST /v1/follow-requests/:id/subscription/pay`. The bridge holds no wallet and makes no payments. An unpaid or expired subscription stops reads (`HTTP 402`, then `401` once the follow has ended).
@@ -86,7 +86,7 @@ For managing your own multiple exchange subaccounts or a multi-trader desk:
 
 `GET /api/hifas-acl-export` creates one entry per service and agent. The founder applies the JSON with `PUT /v1/organizations/:org/hel-tools/:tool/acl`. Export and apply it again after changing permissions; upgrading the bridge does not change an ACL already stored in hifas.
 
-Every trader entry on a trading service includes `key_market`: `"spot"` or `"futures"`, taken from that service's adapter (Binance, Kraken, Bybit, KuCoin or Coinbase). A mirror strategy key takes the market of its target accounts; if those targets use different markets, `key_market` is omitted for that shared key. Bridge events in `zt1` format do not carry a market, so hifas uses `key_market`. Reader entries remain read-only.
+Every trader entry on a trading service includes `key_market`: `"spot"` or `"futures"`, taken from that service's adapter (Binance or Kraken; Bybit, KuCoin and Coinbase are coming soon and disabled). A mirror strategy key takes the market of its target accounts; if those targets use different markets, `key_market` is omitted for that shared key. Bridge events in `zt1` format do not carry a market, so hifas uses `key_market`. Reader entries remain read-only.
 
 The export also includes the restrictions configured on each trader:
 

@@ -69,6 +69,22 @@ def unb64(s):
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
 
+from bridge import exchanges as EX
+
+
+def setUpModule():
+    """These tests exercise the Bybit, KuCoin and Coinbase code, which ships disabled in v0.5.0.
+    Enable it here the way a maintainer would (UNVERIFIED_ADAPTERS); tests/test_disabled_exchanges.py
+    checks the shipped, disabled behaviour."""
+    global _saved_unverified
+    _saved_unverified = EX.UNVERIFIED_ADAPTERS
+    EX.UNVERIFIED_ADAPTERS = ()
+
+
+def tearDownModule():
+    EX.UNVERIFIED_ADAPTERS = _saved_unverified
+
+
 class SignatureTests(unittest.TestCase):
     def test_kucoin_official_vector(self):
         sec = "f03a5284-5c39-4aaa-9b20-dea10bdcf8e3"
@@ -677,6 +693,13 @@ class FeedTests(Case):
 
 
 class CheckKeysTests(Base):
+    def setUp(self):
+        super().setUp()
+        # The read-only check itself is tested with the adapters enabled (as after verification).
+        saved = EX.UNVERIFIED_ADAPTERS
+        EX.UNVERIFIED_ADAPTERS = ()
+        self.addCleanup(setattr, EX, "UNVERIFIED_ADAPTERS", saved)
+
     def test_read_only_and_warnings(self):
         for g, k in (("bybit", "bybit_spot"), ("kucoin", "kucoin_spot"), ("coinbase", "coinbase_spot")):
             h = Fake(k)

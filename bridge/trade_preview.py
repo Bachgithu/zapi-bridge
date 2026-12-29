@@ -18,6 +18,8 @@ class SimulatedPreview(SimVenue):
         kind = adapter._kind()
         if kind not in CAPS:
             deny("blocked_allowlist", "Las operaciones gestionadas requieren un adaptador de exchange.")
+        from .exchanges import require_enabled
+        require_enabled(kind)
         ev = ev or {}
         ref = ev.get("price") or ev.get("entry_price") or ev.get("stop_loss")
         px = D(ref) if ref not in (None, "breakeven") else Decimal(100)

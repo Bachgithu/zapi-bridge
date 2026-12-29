@@ -19,13 +19,13 @@ The target service's own limits (`allowed_symbols`, sides, order types, max noti
 | Kraken Futures (PF_) | mkt, lmt, ioc, fok, post | `stp` / `take_profit`, reduce-only | mark, last, index | isolated, cross | 0.1–50%, no activation |
 | Binance Spot | MARKET, LIMIT GTC/IOC/FOK, LIMIT_MAKER | One OCO per TP slice, plain stop for the rest | last | n/a | per pair, no activation |
 | Kraken Spot | market, limit GTC/IOC/FOK, post | One OCO group (`AddGroup`) per TP slice | last, index | n/a | 0.1–20%, no activation |
-| Bybit Futures | MARKET, LIMIT GTC/IOC/FOK, PostOnly | Conditional market orders, reduce-only | last, mark, index | isolated, cross (account-wide) | n/a |
-| Bybit Spot | MARKET, LIMIT GTC/IOC/FOK, PostOnly | `tpslOrder`: SL or TP, not both | last | n/a | n/a |
-| KuCoin Futures | market, limit GTC/IOC, post-only | `closeOrder` stop and reduce-only TP stops | last, mark, index | isolated, cross | n/a |
-| KuCoin Spot | market, limit GTC/IOC/FOK, post-only | Stop order: SL or TP, not both | last | n/a | n/a |
-| Coinbase Spot | market, limit GTC/IOC/FOK, post-only | Bracket per TP slice; stop-limit for a lone stop | last | n/a | n/a |
+| Bybit Futures *(coming soon, disabled)* | MARKET, LIMIT GTC/IOC/FOK, PostOnly | Conditional market orders, reduce-only | last, mark, index | isolated, cross (account-wide) | n/a |
+| Bybit Spot *(coming soon, disabled)* | MARKET, LIMIT GTC/IOC/FOK, PostOnly | `tpslOrder`: SL or TP, not both | last | n/a | n/a |
+| KuCoin Futures *(coming soon, disabled)* | market, limit GTC/IOC, post-only | `closeOrder` stop and reduce-only TP stops | last, mark, index | isolated, cross | n/a |
+| KuCoin Spot *(coming soon, disabled)* | market, limit GTC/IOC/FOK, post-only | Stop order: SL or TP, not both | last | n/a | n/a |
+| Coinbase Spot *(coming soon, disabled)* | market, limit GTC/IOC/FOK, post-only | Bracket per TP slice; stop-limit for a lone stop | last | n/a | n/a |
 
-Details for Bybit, KuCoin and Coinbase: [BYBIT_KUCOIN_COINBASE.md](BYBIT_KUCOIN_COINBASE.md).
+Details for Bybit, KuCoin and Coinbase: [BYBIT_KUCOIN_COINBASE.md](BYBIT_KUCOIN_COINBASE.md). These three are coming soon and disabled in v0.5.0.
 
 An unsupported option explicitly set on an order rejects it (`blocked_unsupported`) unless `on_unsupported: "skip"`. Options inherited from a profile are skipped with a note. Locally forced options are never skipped.
 

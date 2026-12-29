@@ -59,8 +59,16 @@ class LeaderRuntime:
             self.stop()
             raise
         self._spawn(self._publish)
+        from .exchanges import adapter_disabled, disabled_message
         for s, c in on.items():
             if c.get("watch"):
+                venue = self.venues.get(c["service"])
+                if getattr(venue, "unavailable", False) or adapter_disabled(getattr(venue, "kind", None)):
+                    self.transports[s] = "disabled"
+                    with self.hub() as hub:
+                        hub.ledger.audit("blocked_unavailable", service=c["service"], strategy=s,
+                                         reason=disabled_message(venue.kind))
+                    continue
                 self._spawn(self._watch, s, c["service"])
         return self
 

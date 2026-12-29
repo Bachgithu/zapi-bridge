@@ -94,11 +94,13 @@ Crea en cada exchange una clave API **nueva** para el puente. Nunca reutilices u
 |---|---|---|
 | Binance | Perfil → Gestión de API → crear o editar la clave → *Editar restricciones* | Activa *Lectura* y los permisos de trading que necesites (*Spot y Margin*, *Futuros*). Deja apagados *Retiros* y *Transferencia universal*. Elige *Restringir el acceso solo a IP de confianza* y agrega la IP del VPS. |
 | Kraken | Ajustes → API → crear o editar la clave | Da solo permisos de consulta y de crear, modificar, cancelar o cerrar órdenes. **No** des permiso de retirar fondos ni de depósitos o transferencias. Agrega la IP del VPS a la lista de IP permitidas de la clave si aparece en sus ajustes. Las claves de Kraken Futures se gestionan aparte, en la cuenta de futuros. |
-| Bybit | Cuenta → API → crear clave | Clave generada por el sistema, lectura y escritura solo con los permisos de trading unificado que necesites. **Sin** permisos de activos, billetera ni retiros. Elige que solo las IP autorizadas puedan acceder y agrega la IP del VPS. |
-| KuCoin | Cuenta → Gestión de API → crear API | Solo *General* y *Spot* o *Futures*, **nunca** *Transfer* ni retiros. Restringe la clave a IP de confianza con la IP del VPS. La passphrase va en `KUCOIN_API_PASSPHRASE`. |
-| Coinbase | Portal CDP → Secret API Keys → crear clave | Algoritmo **ECDSA**, permisos *View* y *Trade*, **nunca** *Transfer*. Agrega la IP del VPS en *IP allowlist*. |
+| Bybit *(próximamente, desactivado en la v0.5.0)* | Cuenta → API → crear clave | Clave generada por el sistema, lectura y escritura solo con los permisos de trading unificado que necesites. **Sin** permisos de activos, billetera ni retiros. Elige que solo las IP autorizadas puedan acceder y agrega la IP del VPS. |
+| KuCoin *(próximamente, desactivado en la v0.5.0)* | Cuenta → Gestión de API → crear API | Solo *General* y *Spot* o *Futures*, **nunca** *Transfer* ni retiros. Restringe la clave a IP de confianza con la IP del VPS. La passphrase va en `KUCOIN_API_PASSPHRASE`. |
+| Coinbase *(próximamente, desactivado en la v0.5.0)* | Portal CDP → Secret API Keys → crear clave | Algoritmo **ECDSA**, permisos *View* y *Trade*, **nunca** *Transfer*. Agrega la IP del VPS en *IP allowlist*. |
 
 Las pantallas de los exchanges cambian con el tiempo; la regla es la misma: solo trading, sin retiros, IP permitida = IP del VPS.
+
+**Próximamente (desactivados en la v0.5.0).** Los adaptadores de Bybit, KuCoin y Coinbase están en el código pero **apagados** hasta que pasen una prueba con dinero real. Sus servicios se niegan a funcionar con el mensaje "aún no está disponible, pendiente de verificación con dinero real", el panel los muestra como **Próximamente**, `check-keys` no los consulta y sus vigilantes de líder no arrancan. Binance (spot y futuros) y Kraken (spot y futuros) sí están disponibles.
 
 Bybit y KuCoin bloquean algunas regiones, entre ellas Estados Unidos; elige una ubicación que tu exchange permita. Después comprueba las claves desde el servidor: `docker compose exec bridge python3 /app/zapi_bridge.py --home /data check-keys --exchange all`.
 

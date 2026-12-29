@@ -111,6 +111,8 @@ class XAdapter:
         from .security import validate_config
         service = service or "servicio_" + self.kind
         self.name = X.label(self.kind)
+        from .exchanges import require_enabled
+        require_enabled(self.kind)
         self.cfg = validate_config(cfg)
         self.service = service
         if service not in cfg["services"] or cfg.get("service_adapters", {}).get(service, {}).get("adapter") != self.kind:

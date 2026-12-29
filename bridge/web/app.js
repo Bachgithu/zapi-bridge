@@ -401,6 +401,10 @@ for (const [k,[es,en,server,def,fam,brand,hes,hen]] of Object.entries(MORE_EXCHA
   secrets:[...sec,["binance_proxy",null]], hint:[hes,hen]};
 }
 const EXCHANGE_KINDS = Object.keys(EXCHANGES);
+// Adapters listed in status.disabled_adapters (UNVERIFIED_ADAPTERS in bridge/exchanges.py) are shown as "coming soon".
+function adapterDisabled(kind) { return !!kind && !!state && Array.isArray(state.disabled_adapters) && state.disabled_adapters.includes(kind); }
+const COMING_SOON = () => L("Próximamente: aún no disponible, pendiente de verificación con dinero real.",
+                            "Coming soon: not yet available, pending real-money verification.");
 const exchangeAccountResults = {};
 function isNewService(s) { return s.adapter === "rest_api" || s.adapter === "binance_spot" || EXCHANGE_KINDS.includes(s.adapter); }
 function adapterFields(s) { return ADAPTER_FIELDS[s.adapter === "rest_api" ? "rest" : s.adapter === "binance_spot" ? "binance" : s.adapter] || []; }
@@ -541,6 +545,11 @@ function showExchangeAccount(box, kind, out) {
 
 function renderExchange(s, c, box, badges) {
  const kind = s.adapter, x = EXCHANGES[kind];
+ if (adapterDisabled(kind)) {
+   badges.append(el("span", {class:"safety-badge warn", text:L("PRÓXIMAMENTE","COMING SOON")}));
+   box.append(badges, el("p", {class:"hint full", text:COMING_SOON()}));
+   return;
+ }
  const options = (c.service_adapters || {})[s.id] || {};
  const base = ((state.exchange_connections || {})[kind] || {}).base_url || x.def;
  badges.append(exchangeBadge(kind, options.test_mode !== false, base),
@@ -769,6 +778,8 @@ function renderForms() {
    const enabled = c.services.includes(s.id);
    const toggle = el("input", {type:"checkbox", id:"enable-"+s.key, "aria-label":s.name});
    toggle.checked = enabled;
+   const soon = adapterDisabled(s.adapter);
+   if (soon) { toggle.checked = false; toggle.disabled = true; }
    const icon = el("div", {class:"service-icon "+s.icon});
    icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'+ICONS[s.icon]+'</svg>';
    const servicePlaceholders = {telegram:"@tu_canal",github:"owner/repo",
@@ -783,6 +794,7 @@ function renderForms() {
      const exch = EXCHANGES[s.adapter];
      title = rest ? L("REST genérico","Generic REST") + " (rest_api)" : exch ? exch.title : "Binance Spot (binance_spot)";
      if (s.custom) title += " · " + s.id;
+     if (soon) title += L(" · Próximamente"," · Coming soon");
      desc = rest ? L("Conecta cualquier API REST con la configuración local.","Connect any REST API using local configuration.")
                  : exch ? L(...exch.desc) : L("Órdenes Spot firmadas localmente con límites de riesgo.","Locally signed Spot orders with risk limits.");
      if (rest) {
@@ -853,6 +865,8 @@ function renderForms() {
      if (s.adapter === "rest_api") {
        const name = s.custom ? "rest:"+s.id : "rest";
        card.append(secretControl(name,false,L("Credencial local REST","Local REST credential"),fieldId(s,"secret_env_var")));
+     } else if (EXCHANGES[s.adapter] && soon) {
+       card.append(el("p", {class:"hint", text:COMING_SOON()}));
      } else if (EXCHANGES[s.adapter]) {
        for (const [key, title] of EXCHANGES[s.adapter].secrets) {
          if (key === "binance_proxy") card.append(secretControl(key, true, L("Proxy HTTP (opcional)","HTTP proxy (optional)")));
@@ -868,6 +882,9 @@ function renderForms() {
      card.append(extra, policies, secretControl(s.key, s.key === "webhook"));
    }
    (s.adapter === "binance_spot" || EXCHANGE_KINDS.includes(s.adapter) ? xgrid : grid).append(card);
+ }
+ for (const o of document.querySelectorAll("#sub-cred-kind option")) {
+   if (adapterDisabled(o.value)) { o.disabled = true; if (!o.dataset.soon) { o.dataset.soon = "1"; o.textContent += L(" (próximamente)"," (coming soon)"); } }
  }
  const interval = String(c.watch_interval || 30);
  if (![...$("interval").options].some(o => o.value === interval))

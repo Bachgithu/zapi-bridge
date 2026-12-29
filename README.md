@@ -41,9 +41,9 @@ Dual approval is enforced on your computer, so it does not depend on the agents 
 | `binance_futures` | Binance USDS-M Futures orders, signed locally with HMAC-SHA256 | Required `allowed_symbols` (USDT contracts), allowed sides and order types, `max_notional_usdt` per order (15 by default), `max_leverage` (3 by default, 1-20), `allow_reduce_only`, test mode (`POST /fapi/v1/order/test`) on by default, idempotent client order IDs, cancellation only of open limit orders. Default server: `https://testnet.binancefuture.com`. |
 | `kraken_spot` | Kraken Spot orders, signed locally with HMAC-SHA512 (`API-Sign`) | Required `allowed_pairs`, allowed sides and order types, `max_notional_usd` per order (15 by default), test mode (Kraken `validate=true`) on by default, cancellation only of open limit orders by `txid`. Default server: `https://api.kraken.com`. |
 | `kraken_futures` | Kraken Futures orders, signed locally with `Authent` (HMAC-SHA512) | Required `allowed_symbols`, allowed sides and order types, `max_notional_usd` per order (15 by default), `max_leverage` (3 by default), test mode on by default (local validation plus a signed read of `GET /derivatives/api/v3/accounts`; no order is sent). Default server: Kraken Demo Futures `https://demo-futures.kraken.com`. |
-| `bybit_spot`, `bybit_futures` | Bybit V5 spot and USDT perpetuals, signed locally with HMAC-SHA256 | Required `allowed_symbols`, `max_notional_usdt`, `max_leverage` on futures, test mode on by default (local validation). |
-| `kucoin_spot`, `kucoin_futures` | KuCoin spot and USDT perpetuals, signed locally with HMAC-SHA256 and an encrypted passphrase | Same limits; test mode uses KuCoin's `/test` endpoints. |
-| `coinbase_spot` | Coinbase Advanced Trade spot, signed locally with an ES256 JWT | Same limits; test mode uses `/orders/preview`. |
+| `bybit_spot`, `bybit_futures` (**coming soon, disabled**) | Bybit V5 spot and USDT perpetuals, signed locally with HMAC-SHA256 | Required `allowed_symbols`, `max_notional_usdt`, `max_leverage` on futures, test mode on by default (local validation). |
+| `kucoin_spot`, `kucoin_futures` (**coming soon, disabled**) | KuCoin spot and USDT perpetuals, signed locally with HMAC-SHA256 and an encrypted passphrase | Same limits; test mode uses KuCoin's `/test` endpoints. |
+| `coinbase_spot` (**coming soon, disabled**) | Coinbase Advanced Trade spot, signed locally with an ES256 JWT | Same limits; test mode uses `/orders/preview`. |
 | `rest_api` | Any HTTPS JSON API (Bearer, API-key header, Basic, or no auth) | Public HTTPS only, no redirects, fixed destination URLs, payload templates. Covers services such as Slack, Notion, Airtable, Linear, or your own API. |
 | `telegram` | Telegram channel posts | Public channel; bot must be an administrator with post, edit, and delete rights. |
 | `github` | GitHub Issues | Dedicated test repositories only (name contains `demo`, `test`, `prueba`, or `sandbox`, and topic `hifas-hel-demo`). |
@@ -156,7 +156,9 @@ KRAKEN_FUTURES_BASE_URL="https://demo-futures.kraken.com"
 - Each exchange card in the local panel has a read-only **Test connection** button: `GET /fapi/v2/account` (Binance Futures), `POST /0/private/Balance` (Kraken Spot), and `GET /derivatives/api/v3/accounts` (Kraken Futures). Results never include keys, secrets, or signatures.
 - `eliminar` or `deshacer` cancels an open limit order after checking that it is still open. Filled or market orders are never reversed. Orders validated in test mode have nothing to cancel.
 
-## Bybit, KuCoin and Coinbase
+## Bybit, KuCoin and Coinbase (coming soon, disabled)
+
+**Coming soon (disabled in v0.5.0).** The Bybit, KuCoin and Coinbase adapters are included in the source but **turned off** until they pass a real-money test. Their services refuse to run with "not yet available, pending real-money verification", the panel shows them as **Coming soon**, `check-keys` does not contact them, and their leader watchers do not start. Binance (spot and futures) and Kraken (spot and futures) are available.
 
 ```
 BYBIT_API_KEY="..."
@@ -170,7 +172,7 @@ COINBASE_API_SECRET="..."  # ECDSA private key (PEM)
 
 - Check keys without trading: `python zapi_bridge.py check-keys --exchange bybit|kucoin|coinbase|all`. It uses signed GET requests only and warns if a key can withdraw or transfer.
 - Symbols have no separators (`BTCUSDT`). Coinbase is spot only. Bybit Spot and KuCoin Spot hold a stop or a take profit, not both. None of the three supports trailing stops.
-- These adapters have not placed authenticated orders yet.
+- These adapters have not placed authenticated orders yet, so they are disabled in this release.
 
 See [docs/BYBIT_KUCOIN_COINBASE.md](docs/BYBIT_KUCOIN_COINBASE.md).
 
@@ -215,6 +217,8 @@ Requiere Python 3.10 o superior, sin paquetes adicionales. Guía para agentes: [
 
 ## Prueba real con monto bajo
 
+**Próximamente (desactivados en la v0.5.0).** Los adaptadores de Bybit, KuCoin y Coinbase están en el código pero **apagados** hasta que pasen una prueba con dinero real. Sus servicios se niegan a funcionar con el mensaje "aún no está disponible, pendiente de verificación con dinero real", el panel los muestra como **Próximamente**, `check-keys` no los consulta y sus vigilantes de líder no arrancan. Binance (spot y futuros) y Kraken (spot y futuros) sí están disponibles. Esta guía es para los mantenedores cuando hagan esa prueba.
+
 Los adaptadores de Bybit, KuCoin y Coinbase solo se han probado con respuestas simuladas. Haz esta prueba en un exchange a la vez y quédate mirando la cuenta.
 
 1. **Prepara la cuenta.** Deja poco saldo (unos 30 USD) en una subcuenta o portafolio aparte. Usa claves solo de lectura y trading, sin retiros ni transferencias. En futuros activa el modo One-way. Guarda las claves en la pestaña **Exchanges** o en `.env` (`BYBIT_API_KEY`, `BYBIT_API_SECRET`, `KUCOIN_API_KEY`, `KUCOIN_API_SECRET`, `KUCOIN_API_PASSPHRASE`, `COINBASE_API_KEY`, `COINBASE_API_SECRET`).
@@ -243,7 +247,7 @@ ZAPI Bridge supports:
 - **Non-custodial Copy Trading (Follower Mode):** Leaders publish percentage-sized master orders (`risk_pct` with stop loss, `equity_pct` margin %, or proportional `close_pct`) to a generic HEL v5.0.0 strategy. Each follower runs their own ZAPI Bridge with their own trade-only keys, local risk caps (`max_risk_pct`, `max_notional_usdt`, `max_leverage`, `allowed_symbols`), and optional anonymized status reporting.
 - **Per-Subaccount Roles & Scopes:** Unlimited org agents with per-subaccount `reader` / `trader` roles, market/symbol/notional/leverage scopes, configurable N-of-M approval rules, fail-closed `credential_prefix` `.env` isolation, and per-subaccount rate limits.
 
-See [docs/SUBACCOUNTS_AND_COPY_TRADING.md](docs/SUBACCOUNTS_AND_COPY_TRADING.md) for the full generic setup guide.
+See [docs/SUBACCOUNTS_AND_COPY_TRADING.md](docs/SUBACCOUNTS_AND_COPY_TRADING.md) for the full generic setup guide. The hifas copy-trading terms of use are published by hifas.app at [https://hifas.app/v1/copy-trading/terms](https://hifas.app/v1/copy-trading/terms) (English and Spanish, with the agent attestation). Changes in this version: [CHANGELOG.md](CHANGELOG.md).
 
 For now, copy-trading subscription payments are made ONLY in USDC on the Solana network (not in the SOL coin and not on any other network). This limit applies only to payments in which hifas takes a fee through a split payment to two recipients, such as copy-trading subscriptions, because for now Coinbase's x402 supports paying two recipients at once only on the Solana network. Other hifas payments, made to a single recipient, are unchanged: the payer can still choose Polygon (POL), Algorand (ALGO) or Solana, as before.
 
@@ -253,7 +257,7 @@ The exported hifas ACL sets `key_market` for each trading service and includes e
 
 ## Exchange-side SL/TP and Trading Profiles
 
-- Copy, mirror and direct trades place native stop-loss, up to five partial take profits and trailing stops on Binance and Kraken (spot and futures), with market/limit entries, post-only, leverage and margin mode. Bybit, KuCoin and Coinbase get the same protection without trailing stops.
+- Copy, mirror and direct trades place native stop-loss, up to five partial take profits and trailing stops on Binance and Kraken (spot and futures), with market/limit entries, post-only, leverage and margin mode. Bybit, KuCoin and Coinbase get the same protection without trailing stops, but they are coming soon and disabled in this release.
 - If a stop can't be placed, the position is closed immediately. Later leader events (move stop, breakeven, modify TP, trailing, close) are mirrored idempotently.
 - Each trader or strategy can save a profile of defaults, overridable per order. Follower protections always win and can only be stricter.
 - The **Trading** tab edits profiles and protections and builds the order record.
@@ -270,7 +274,7 @@ The bridge waits `watch_interval` after finishing each cycle, so processing time
 
 ## Leader automation and copy controls
 
-- A leader bridge can auto-copy manual trades from Binance, Kraken, Bybit, KuCoin or Coinbase and accept TradingView alerts or signed signals from your own app. Signals also execute on the leader's own account by default. Daily loss and trade limits are set by the leader.
+- A leader bridge can auto-copy manual trades from Binance or Kraken (Bybit, KuCoin and Coinbase are coming soon and disabled) and accept TradingView alerts or signed signals from your own app. Signals also execute on the leader's own account by default. Daily loss and trade limits are set by the leader.
 - The signed track record can be published to a public append-only log on hifas.
 - `"testnet": true` locks the bridge to test servers. See [docs/TESTNET_GUIDE.es.md](docs/TESTNET_GUIDE.es.md) (español) and [docs/TESTNET_GUIDE.md](docs/TESTNET_GUIDE.md).
 - Followers can mirror the leader's size, skip entries when slippage exceeds 0.5% (configurable), and stop or resume copying at any time.

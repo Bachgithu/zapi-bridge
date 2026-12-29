@@ -6,7 +6,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-TOP = (".gitignore", "LICENSE", "README.md", "config.example.json", "package_release.py",
+TOP = (".gitignore", "LICENSE", "README.md", "CHANGELOG.md", "config.example.json", "package_release.py",
        "start-mac-linux.sh", "start-mac.command", "start-windows.bat", "zapi_bridge.py",
        "Dockerfile", ".dockerignore", "docker-compose.yml", "Caddyfile")
 DEPLOY = ("deploy/zapi-bridge.service",)
