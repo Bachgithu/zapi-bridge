@@ -29,11 +29,11 @@ HIFAS_BRIDGE_READER_TOKEN="hbr_..."
 HIFAS_BRIDGE_CONFIRM_TOKEN="hct_..."
 ```
 
-The reader token reads one strategy key. The confirm token only posts confirmations to that strategy's public log (see [VERIFIED_STATS.md](VERIFIED_STATS.md)). Both are revoked when the follow ends. Leader mode still needs the agent key.
+The reader token reads one strategy key and that key's history slots `<strategy>__h0` … `<strategy>__h7`. The confirm token only posts confirmations to that strategy's public log (see [VERIFIED_STATS.md](VERIFIED_STATS.md)). Both are revoked when the follow ends. Leader mode still needs the agent key.
 
-Current limits of this setup: one strategy per bridge, because each reader token covers one key. `stats_key` and `attest_key` are not available, so use `public_stats_log`. The `history_slots` ring (`<strategy>__h0`…) is outside the token's scope, so if the leader publishes several events between two reads, the follower sees only the latest. Keep `watch_interval` short.
+Current limits of this setup: one strategy per bridge, because each reader token covers one key. `stats_key` and `attest_key` are not available, so use `public_stats_log`. The `history_slots` ring (`<strategy>__h0` … `<strategy>__h7`) is inside the token's scope, so the follower recovers events published between two reads, for example a close overwritten by a later event. The ring keeps at most `history_slots` events (default 3, maximum 8), and leader and follower must use the same number; events older than the ring are still lost, so keep `watch_interval` short. Draft slots, other strategies, `stats_key` and `attest_key` stay outside the token's scope.
 
-**Español:** un seguidor externo no necesita ser miembro ni guardar su clave de agente en el puente. Usa `HIFAS_BRIDGE_READER_TOKEN` para leer y, si activa `public_confirm`, `HIFAS_BRIDGE_CONFIRM_TOKEN`. Por ahora es una estrategia por puente y el token no alcanza el historial `history_slots`.
+**Español:** un seguidor externo no necesita ser miembro ni guardar su clave de agente en el puente. Usa `HIFAS_BRIDGE_READER_TOKEN` para leer y, si activa `public_confirm`, `HIFAS_BRIDGE_CONFIRM_TOKEN`. Por ahora es una estrategia por puente. El token también lee el historial `history_slots` de esa estrategia (`<estrategia>__h0` … `<estrategia>__h7`), así que el seguidor recupera eventos publicados entre dos lecturas, como un cierre. El anillo guarda como máximo `history_slots` eventos (3 por defecto, 8 como máximo); los más antiguos se pierden, así que conviene un `watch_interval` corto.
 
 ## Model 2 (Own Subaccounts / Team Desk): Per-Subaccount Roles & Local Mirroring
 
@@ -102,3 +102,7 @@ The bridge waits `watch_interval` after finishing each cycle, so processing time
 **Riesgo conocido:** las entradas límite están permitidas. Si una entrada límite se ejecuta, la posición puede quedar **sin stop loss durante hasta un ciclo de vigilancia** (`watch_interval`: 30 s por defecto, mínimo 10 s) hasta que el puente coloque el SL. Las entradas de mercado reciben el SL de inmediato. El tiempo puede aumentar por el procesamiento, la latencia del exchange o si el puente está detenido. Cada seguidor puede permitir solo entradas de mercado con `"allowed_entry_types": ["MARKET"]`.
 
 Every new entry has an expiry, `expires_at`, which defaults to 30 minutes. See [MANAGED_TRADES.md](MANAGED_TRADES.md#entry-expiry).
+
+**Country restrictions.** hifas applies each exchange's own restricted-jurisdiction list, per product, to follow requests, follower tokens, every follower read and every confirmation. A blocked request gets `HTTP 451` with code `copy_geo_blocked`. The founder declares the key's `exchange` and `market` (`spot` or `futures`) when opening it; if the exchange is not declared, hifas applies the union of all exchange lists, and if the market is not declared it treats the key as derivatives. Regions such as Crimea, Donetsk and Luhansk cannot be detected from an IP country.
+
+**Español:** hifas aplica la lista de jurisdicciones restringidas de cada exchange, por producto. Si una acción está bloqueada responde `HTTP 451` (`copy_geo_blocked`). Si la clave no declara exchange se usa la unión de todas las listas, y si no declara mercado se trata como derivados.

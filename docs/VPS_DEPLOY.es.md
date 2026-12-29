@@ -23,7 +23,9 @@ Normalmente ZAPI Bridge corre en tu propio computador. Si prefieres no tener tus
 
 ## 1. Elegir un VPS
 
-Elige un VPS Linux pequeño (Ubuntu 24.04 LTS o Debian 12/13) con **dirección IPv4 pública fija**. La IP fija es lo que permite restringir tu clave API del exchange a ese servidor. Con 1 vCPU y 1 GB de RAM basta.
+Elige un VPS Linux pequeño (Ubuntu 24.04 LTS o Debian 12/13) con **dirección IPv4 pública fija**.
+
+**Copy trading y restricciones por país.** hifas revisa el país de la IP que lee una estrategia seguida o confirma operaciones. Elige un servidor en un país que tu exchange permita para el producto que copias; si no, hifas responde `HTTP 451` y el puente informa que el copy trading se bloqueó por país. Por ejemplo, un servidor en EE. UU. no puede copiar estrategias de futuros, y cada exchange tiene su propia lista (ver SUBACCOUNTS_AND_COPY_TRADING.md). La IP fija es lo que permite restringir tu clave API del exchange a ese servidor. Con 1 vCPU y 1 GB de RAM basta.
 
 | Proveedor | Notas |
 |---|---|

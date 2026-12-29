@@ -66,6 +66,10 @@ class HttpTransport:
         except urllib.error.HTTPError as e:
             # No incluir cuerpos de respuesta, que podrían contener datos sensibles.
             message = "Error de comunicación"
+            if e.code == 451 and isinstance(url, str) and url.startswith("https://hifas.app/"):
+                # hifas answers 451 when copy trading is not available from the client's country.
+                message = ("hifas bloqueó esta acción de copy trading por el país de esta conexión. "
+                           "El exchange de la estrategia restringe ese país para este producto; revisa los términos del exchange")
             if url.startswith("https://api.github.com/"):
                 try:
                     raw_error = e.read(8192).decode("utf-8", "replace").lower()
