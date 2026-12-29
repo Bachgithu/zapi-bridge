@@ -119,7 +119,7 @@ class HifasSource:
 
         if not isinstance(operations, list):
             deny("blocked_allowlist", "No se pudo verificar la definición organizacional de la herramienta.")
-        if set(permissions) != {"hel.call", "hel.org_state.read", "hel.org_state.write"}:
+        if set(permissions) not in ({"hel.call", "hel.org_state.read", "hel.org_state.write"}, {"hel.org_state.read", "hel.org_state.write"}):
             deny("blocked_allowlist", "Los permisos de la herramienta organizacional no son los esperados.")
 
         inputs = spec.get("inputs") or {}
@@ -175,7 +175,7 @@ class HifasSource:
         if data.get("fee_paid_esporas") != 0 or out.get("state_writes") != 0:
             deny("blocked_integrity", "La lectura no fue gratuita y de solo lectura.")
         result = out.get("result")
-        if not isinstance(result, dict) or result.get("service") != service or result.get("version") != "4.1.0":
+        if not isinstance(result, dict) or result.get("service") != service or result.get("version") not in ("4.1.0", "5.0.0"):
             deny("blocked_integrity", "Resultado de HEL inesperado.")
         if org is not None:
             if result.get("organization_id") != org or result.get("state_scope") != "organization":

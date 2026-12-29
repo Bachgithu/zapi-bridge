@@ -183,8 +183,11 @@ def validate_config(cfg):
             deny("blocked_allowlist", "Falta configuración: calendar_id.")
         if "servicio_github" in services and ("github_repo" not in cfg or "dedicated_test_repo" not in cfg):
             deny("blocked_allowlist", "Falta configuración del repositorio de GitHub.")
-        for k, maximum in [("max_writes_per_minute", 3), ("max_writes_per_hour", 10)]:
-            v = cfg.get(k, maximum)
+        has_telegram = "servicio_telegram" in services
+        max_min = 3 if has_telegram else 30
+        max_hr = 10 if has_telegram else 300
+        for k, default, maximum in [("max_writes_per_minute", 3, max_min), ("max_writes_per_hour", 10, max_hr)]:
+            v = cfg.get(k, default)
             if type(v) is not int or not 1 <= v <= maximum:
                 deny("blocked_allowlist", f"Límite no válido: {k}.")
         agents = cfg.get("allowed_agents", [cfg["agent_id"]])
@@ -201,6 +204,14 @@ def validate_config(cfg):
     if "service_policies" in cfg:
         from .policy import validate_policies
         validate_policies(cfg["service_policies"], tuple(cfg.get("service_adapters", {})))
+
+    if "subaccounts" in cfg or "owner_agent_id" in cfg or "rate_limit_scope" in cfg:
+        from .subaccounts import validate_subaccounts
+        validate_subaccounts(cfg)
+
+    if "copy_trading" in cfg:
+        from .copy_trade import validate_copy_trading
+        validate_copy_trading(cfg)
 
     if "servicio_webhook" in services:
         from .webhook import validate_webhook_config
@@ -225,7 +236,7 @@ def validate_config(cfg):
         if name in (".", "..") or cfg.get("dedicated_test_repo") is not True or not DEMO_RE.search(name):
             deny("blocked_allowlist", "GITHUB_REPO debe declararse como repositorio dedicado de prueba y su nombre debe indicar demo, test, prueba o sandbox.")
 
-    for k, default, maximum in [("max_writes_per_minute", 3, 10), ("max_writes_per_hour", 10, 60)]:
+    for k, default, maximum in [("max_writes_per_minute", 3, 30), ("max_writes_per_hour", 10, 300)]:
         v = cfg.get(k, default)
         if type(v) is not int or not 1 <= v <= maximum:
             deny("blocked_allowlist", f"Límite no válido: {k}.")

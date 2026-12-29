@@ -16,9 +16,10 @@ from .transport import TransportError
 KIND = "binance_futures"
 DEFAULT_BASE_URL = "https://testnet.binancefuture.com"
 CONFIG_KEYS = {"adapter", "allowed_symbols", "allowed_sides", "allowed_order_types", "max_notional_usdt",
-               "max_leverage", "allow_reduce_only", "test_mode"}
+               "max_leverage", "allow_reduce_only", "test_mode", "credential_prefix"}
 ORDER_FIELDS = {"symbol", "side", "type", "quantity", "price", "timeInForce", "quoteOrderQty",
-                "notional_usdt", "leverage", "reduceOnly"}
+                "notional_usdt", "leverage", "reduceOnly", "entry_price", "stop_loss", "risk_pct",
+                "equity_pct", "close_pct"}
 ENDPOINTS = {
     ("POST", "/fapi/v1/order/test"),
     ("POST", "/fapi/v1/order"),
@@ -56,6 +57,8 @@ def validate_config_options(c):
     check_leverage_cap(c)
     check_bool(c, "allow_reduce_only", True)
     check_bool(c, "test_mode", True)
+    from .exchanges import check_credential_prefix
+    check_credential_prefix(c)
     return c
 
 
@@ -70,7 +73,13 @@ def base_url(env):
     return check_base_url(env.get("BINANCE_FUTURES_BASE_URL") or DEFAULT_BASE_URL, "BINANCE_FUTURES_BASE_URL")
 
 
-def credentials(env):
+def credentials(env, prefix=None):
+    if prefix:
+        key = env.get(f"{prefix}_BINANCE_FUTURES_API_KEY") or env.get(f"{prefix}_BINANCE_API_KEY")
+        secret = env.get(f"{prefix}_BINANCE_FUTURES_API_SECRET") or env.get(f"{prefix}_BINANCE_API_SECRET")
+        if not valid_credential(key) or not valid_credential(secret):
+            deny("blocked_credentials", f"Faltan {prefix}_BINANCE_FUTURES_API_KEY / {prefix}_BINANCE_API_KEY válidos en .env.")
+        return key, secret
     key = env.get("BINANCE_FUTURES_API_KEY") or env.get("BINANCE_API_KEY")
     secret = env.get("BINANCE_FUTURES_API_SECRET") or env.get("BINANCE_API_SECRET")
     if not valid_credential(key) or not valid_credential(secret):
@@ -190,15 +199,19 @@ class BinanceFuturesAdapter:
     def check_account(self):
         return check_account(self.env_path, clock=self.clock)
 
+    def _prefix(self):
+        from .subaccounts import credential_prefix_for_service
+        return credential_prefix_for_service(self.cfg, self.service)
+
     def _env(self):
         env = read_env_file(self.env_path)
-        credentials(env)
+        credentials(env, prefix=self._prefix())
         base_url(env)
         return env
 
     def _signed(self, method, path, params, allowed=True):
         env = read_env_file(self.env_path)
-        key, secret = credentials(env)
+        key, secret = credentials(env, prefix=self._prefix())
         base = base_url(env)
         signed = dict(params)
         signed["recvWindow"] = 5000

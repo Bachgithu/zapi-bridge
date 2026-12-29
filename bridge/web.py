@@ -106,6 +106,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"events": self.server.app.events()})
             if path == "/api/example":
                 return self._send(200, {"config": self.server.app.example()})
+            if path == "/api/hifas-acl-export":
+                return self._send(200, self.server.app.hifas_acl_export())
             return self._send(404, {"error": "No encontrado."})
         except Blocked as e:
             return self._send(400, {"error": self.server.app.redact(e.reason)})

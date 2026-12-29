@@ -51,9 +51,13 @@ def attach_approval(value, metadata):
     if not isinstance(value, dict):
         return value
     out = ApprovedState(value)
+    approvals = metadata.get("approvals")
+    if not isinstance(approvals, list):
+        approvals = [a for a in (metadata.get("proposed_by"), metadata.get("confirmed_by")) if valid_agent(a)]
     out.approval = {
         "proposed_by": metadata.get("proposed_by"),
         "confirmed_by": metadata.get("confirmed_by"),
+        "approvals": list(dict.fromkeys(a for a in approvals if valid_agent(a))),
     }
     return out
 
@@ -61,19 +65,32 @@ def approval_data(state):
     if isinstance(state, ApprovedState):
         return dict(state.approval or {})
     if isinstance(state, dict):
-        # Fuentes locales o adaptadores de prueba.
-        return {k: state[k] for k in ("proposed_by", "confirmed_by") if k in state}
+        data = {k: state[k] for k in ("proposed_by", "confirmed_by", "approvals") if k in state}
+        if "approvals" not in data:
+            data["approvals"] = list(dict.fromkeys(
+                a for a in (data.get("proposed_by"), data.get("confirmed_by")) if valid_agent(a)
+            ))
+        return data
     return {}
 
 def audit_actors(state):
     data = approval_data(state)
-    return {k: data[k] for k in ("proposed_by", "confirmed_by") if valid_agent(data.get(k))}
+    out = {k: data[k] for k in ("proposed_by", "confirmed_by") if valid_agent(data.get(k))}
+    approvals = [a for a in (data.get("approvals") or []) if valid_agent(a)]
+    if len(approvals) > 2:
+        out["approvals"] = approvals
+    return out
 
-def check_policy(cfg, service, state):
-    policies = cfg.get("service_policies", {})
-    validate_policies(policies, tuple(cfg.get('service_adapters', {})))
-    policy = policies.get(service, {})
+def check_policy(cfg, service, state, order=None):
     data = approval_data(state)
+    # Per-subaccount defense-in-depth enforcement when service belongs to a configured subaccount.
+    from .subaccounts import check_subaccount_policy
+    if check_subaccount_policy(cfg, service, data, order=order):
+        return
+
+    policies = cfg.get("service_policies", {})
+    validate_policies(policies, tuple(cfg.get("service_adapters", {})))
+    policy = policies.get(service, {})
     proposed, confirmed = data.get("proposed_by"), data.get("confirmed_by")
     allowed = policy.get("allowed_agents", [])
     if allowed:

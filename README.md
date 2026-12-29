@@ -185,3 +185,12 @@ La doble aprobación se verifica en tu computador y viene **desactivada por defe
 3. Usa **Control y auditoría → Simular (Dry-Run)**, pulsa **Activar** y luego **Ejecutar una vez** o inicia la vigilancia.
 
 Requiere Python 3.10 o superior, sin paquetes adicionales. Guía para agentes: [https://hifas.app/skill.md](https://hifas.app/skill.md). Los detalles de cada adaptador están en las secciones en inglés de arriba.
+
+
+## Multi-Subaccount Permissions & Non-Custodial Copy Trading (v0.5.0)
+
+ZAPI Bridge supports:
+- **Non-custodial Copy Trading (Follower Mode):** Leaders publish percentage-sized master orders (`risk_pct` with stop loss, `equity_pct` margin %, or proportional `close_pct`) to a generic HEL v5.0.0 strategy. Each follower runs their own ZAPI Bridge with their own trade-only keys, local risk caps (`max_risk_pct`, `max_notional_usdt`, `max_leverage`, `allowed_symbols`), and optional anonymized status reporting.
+- **Per-Subaccount Roles & Scopes:** Unlimited org agents with per-subaccount `reader` / `trader` roles, market/symbol/notional/leverage scopes, configurable N-of-M approval rules, fail-closed `credential_prefix` `.env` isolation, and per-subaccount rate limits.
+
+See [docs/SUBACCOUNTS_AND_COPY_TRADING.md](docs/SUBACCOUNTS_AND_COPY_TRADING.md) for the full generic setup guide.

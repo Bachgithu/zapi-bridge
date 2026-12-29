@@ -764,7 +764,7 @@ class ConfigAndAppTests(ExchangeBase):
             app.env_path.parent.mkdir(parents=True, exist_ok=True)
             app.env_path.write_text(self.env_path.read_text())
             status = app.status()
-            self.assertEqual(status["version"], "0.4.0")
+            self.assertEqual(status["version"], "0.5.0")
             self.assertTrue(status["secrets"]["kraken_key"]["configured"])
             self.assertTrue(status["secrets"]["kraken_futures_secret"]["configured"])
             self.assertFalse(status["secrets"]["binance_futures_key"]["configured"])

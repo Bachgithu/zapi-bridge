@@ -19,8 +19,9 @@ DEFAULT_BASE_URL = "https://demo-futures.kraken.com"
 PRODUCTION_HOST = "futures.kraken.com"
 ALLOWED_HOSTS = {"demo-futures.kraken.com", "futures.kraken.com"}
 CONFIG_KEYS = {"adapter", "allowed_symbols", "allowed_sides", "allowed_order_types", "max_notional_usd",
-               "max_leverage", "test_mode"}
-ORDER_FIELDS = {"symbol", "side", "orderType", "size", "limitPrice", "notional_usd", "leverage", "reduceOnly"}
+               "max_leverage", "test_mode", "credential_prefix"}
+ORDER_FIELDS = {"symbol", "side", "orderType", "size", "limitPrice", "notional_usd", "leverage", "reduceOnly",
+                "entry_price", "stop_loss", "risk_pct", "equity_pct", "close_pct"}
 PREFIX = "/derivatives"
 ACCOUNTS = PREFIX + "/api/v3/accounts"
 SENDORDER = PREFIX + "/api/v3/sendorder"
@@ -63,6 +64,8 @@ def validate_config_options(c):
     check_cap(c, "max_notional_usd", 15.0)
     check_leverage_cap(c)
     check_bool(c, "test_mode", True)
+    from .exchanges import check_credential_prefix
+    check_credential_prefix(c)
     return c
 
 
@@ -78,11 +81,13 @@ def base_url(env):
                           ALLOWED_HOSTS)
 
 
-def credentials(env):
-    key, secret = env.get("KRAKEN_FUTURES_API_KEY"), env.get("KRAKEN_FUTURES_API_SECRET")
+def credentials(env, prefix=None):
+    k_name = f"{prefix}_KRAKEN_FUTURES_API_KEY" if prefix else "KRAKEN_FUTURES_API_KEY"
+    s_name = f"{prefix}_KRAKEN_FUTURES_API_SECRET" if prefix else "KRAKEN_FUTURES_API_SECRET"
+    key, secret = env.get(k_name), env.get(s_name)
     if not valid_credential(key):
-        deny("blocked_credentials", "Falta KRAKEN_FUTURES_API_KEY válido en el archivo local .env.")
-    decode_b64_secret(secret, "KRAKEN_FUTURES_API_SECRET")
+        deny("blocked_credentials", f"Falta {k_name} válido en el archivo local .env.")
+    decode_b64_secret(secret, s_name)
     return key, secret
 
 
@@ -181,16 +186,18 @@ class KrakenFuturesAdapter:
         return check_account(self.env_path, clock=self.clock)
 
     def _env(self):
+        from .subaccounts import credential_prefix_for_service
         env = read_env_file(self.env_path)
-        credentials(env)
+        credentials(env, prefix=credential_prefix_for_service(self.cfg, self.service))
         base_url(env)
         return env
 
     def _private(self, method, path, params):
         if (method, path) not in ENDPOINTS:
             deny("blocked_allowlist", "Endpoint de Kraken Futures no permitido.")
+        from .subaccounts import credential_prefix_for_service
         env = read_env_file(self.env_path)
-        key, secret = credentials(env)
+        key, secret = credentials(env, prefix=credential_prefix_for_service(self.cfg, self.service))
         nonce = next_nonce(self.clock)
         post_data = urlencode(params)
         signature = authent(post_data, nonce, path, secret)

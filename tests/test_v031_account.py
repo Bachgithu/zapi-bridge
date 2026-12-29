@@ -360,7 +360,7 @@ class UiAccountTests(AccountBase):
         self.assertEqual(html.count('data-i18n="localHttpNote"'), 2)
         self.assertIn("Este panel corre solo en tu computador (127.0.0.1, sin salir a internet).", js)
         self.assertIn("This panel runs strictly on your computer (127.0.0.1, no internet traffic).", js)
-        self.assertEqual(self.app.status()["version"], "0.4.0")
+        self.assertEqual(self.app.status()["version"], "0.5.0")
 
 
 if __name__ == "__main__":

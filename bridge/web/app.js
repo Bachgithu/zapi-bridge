@@ -1079,3 +1079,87 @@ const initial = location.hash.slice(1);
 selectTab(["hifas","services","control"].includes(initial) ? initial : "services");
 refresh(true);
 setInterval(() => refresh(false), 2000);
+
+/* --- v0.5.0: Subaccounts, Roles, Mirroring & Copy-Trading UI --- */
+function syncSubaccountsUI() {
+  if (!state || !state.config) return;
+  const c = state.config;
+  const setVal = (id, v) => { const n = $(id); if (n) n.value = v; };
+  setVal("owner_agent_id", c.owner_agent_id || "");
+  setVal("rate_limit_scope", c.rate_limit_scope || (c.subaccounts ? "per_subaccount" : "global"));
+  setVal("max_writes_per_minute", c.max_writes_per_minute ?? 10);
+  setVal("max_writes_per_hour", c.max_writes_per_hour ?? 120);
+  const subEl = $("subaccounts-json");
+  if (subEl && document.activeElement !== subEl) {
+    subEl.value = c.subaccounts ? JSON.stringify(c.subaccounts, null, 2) : "{}";
+  }
+  const ctEl = $("copy-trading-json");
+  if (ctEl && document.activeElement !== ctEl) {
+    ctEl.value = c.copy_trading ? JSON.stringify(c.copy_trading, null, 2) : "";
+  }
+  if ($("sub-title")) {
+    $("sub-title").textContent = L("Subcuentas, Roles y Copy Trading", "Subaccounts, Roles & Copy Trading");
+    $("sub-desc").textContent = L(
+      "Asigna roles por subcuenta (lector / trader con límites de mercado, símbolos e importe), configura límites de frecuencia por subcuenta o activa el modo seguidor de Copy Trading sin custodia.",
+      "Assign per-subaccount roles (reader / trader with market, symbol and notional scopes), configure per-subaccount rate limits, or enable non-custodial Copy-Trading follower mode."
+    );
+  }
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  const origRender = typeof renderForms === "function" ? renderForms : null;
+  if (origRender) {
+    window._origRenderForms = origRender;
+  }
+  const bind = (id, fn) => { const n = $(id); if (n) n.addEventListener("click", fn); };
+  bind("save-subaccounts", async () => {
+    try {
+      const raw = ($("subaccounts-json").value || "{}").trim();
+      const subs = raw ? JSON.parse(raw) : {};
+      const payload = {
+        owner_agent_id: ($("owner_agent_id").value || "").trim() || null,
+        rate_limit_scope: $("rate_limit_scope").value,
+        max_writes_per_minute: Number($("max_writes_per_minute").value || 10),
+        max_writes_per_hour: Number($("max_writes_per_hour").value || 120),
+        subaccounts: Object.keys(subs).length ? subs : null,
+      };
+      await api("POST", "/api/subaccounts", payload);
+      toast(L("Subcuentas guardadas.", "Subaccounts saved."));
+      await refresh();
+      syncSubaccountsUI();
+    } catch (e) { toast(e.message || String(e), true); }
+  });
+  bind("save-copy-trading", async () => {
+    try {
+      const raw = ($("copy-trading-json").value || "").trim();
+      const ct = raw ? JSON.parse(raw) : null;
+      await api("POST", "/api/copy-trading", { copy_trading: ct });
+      toast(L("Copy Trading guardado.", "Copy Trading saved."));
+      await refresh();
+      syncSubaccountsUI();
+    } catch (e) { toast(e.message || String(e), true); }
+  });
+  bind("save-sub-cred", async () => {
+    try {
+      const prefix = ($("sub-cred-prefix").value || "").trim().toUpperCase();
+      const kind = $("sub-cred-kind").value;
+      const key = ($("sub-cred-key").value || "").trim();
+      const secret = ($("sub-cred-secret").value || "").trim();
+      if (!prefix || !key || !secret) throw new Error(L("Completa prefijo, API Key y API Secret.", "Fill prefix, API Key and API Secret."));
+      await api("POST", "/api/secret", { name: "subaccount:" + prefix + ":" + kind + ":key", value: key });
+      await api("POST", "/api/secret", { name: "subaccount:" + prefix + ":" + kind + ":secret", value: secret });
+      $("sub-cred-key").value = "";
+      $("sub-cred-secret").value = "";
+      toast(L("Credenciales de subcuenta guardadas en .env.", "Subaccount credentials saved to .env."));
+    } catch (e) { toast(e.message || String(e), true); }
+  });
+  bind("export-hifas-acl", async () => {
+    try {
+      const data = await api("GET", "/api/hifas-acl-export");
+      const out = $("acl-export-out");
+      out.textContent = JSON.stringify(data, null, 2);
+      out.classList.remove("hidden");
+    } catch (e) { toast(e.message || String(e), true); }
+  });
+  setTimeout(syncSubaccountsUI, 400);
+});

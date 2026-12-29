@@ -17,8 +17,9 @@ from .transport import TransportError
 KIND = "kraken_spot"
 DEFAULT_BASE_URL = "https://api.kraken.com"
 ALLOWED_HOSTS = {"api.kraken.com"}
-CONFIG_KEYS = {"adapter", "allowed_pairs", "allowed_sides", "allowed_order_types", "max_notional_usd", "test_mode"}
-ORDER_FIELDS = {"pair", "type", "ordertype", "volume", "price", "notional_usd", "cost", "oflags"}
+CONFIG_KEYS = {"adapter", "allowed_pairs", "allowed_sides", "allowed_order_types", "max_notional_usd", "test_mode", "credential_prefix"}
+ORDER_FIELDS = {"pair", "type", "ordertype", "volume", "price", "notional_usd", "cost", "oflags",
+                "entry_price", "stop_loss", "risk_pct", "equity_pct", "close_pct"}
 ENDPOINTS = {"/0/private/AddOrder", "/0/private/CancelOrder", "/0/private/QueryOrders"}
 PAIR_RE = re.compile(r"[A-Z0-9]{2,20}(?:/[A-Z0-9]{2,20})?")
 TXID_RE = re.compile(r"[A-Z0-9-]{5,40}")
@@ -47,6 +48,8 @@ def validate_config_options(c):
     check_list(c, "allowed_order_types", ["market", "limit"], ("market", "limit"), LABEL, lower=True)
     check_cap(c, "max_notional_usd", 15.0)
     check_bool(c, "test_mode", True)
+    from .exchanges import check_credential_prefix
+    check_credential_prefix(c)
     return c
 
 
@@ -61,11 +64,13 @@ def base_url(env):
     return check_base_url(env.get("KRAKEN_BASE_URL") or DEFAULT_BASE_URL, "KRAKEN_BASE_URL", ALLOWED_HOSTS)
 
 
-def credentials(env):
-    key, secret = env.get("KRAKEN_API_KEY"), env.get("KRAKEN_API_SECRET")
+def credentials(env, prefix=None):
+    k_name = f"{prefix}_KRAKEN_API_KEY" if prefix else "KRAKEN_API_KEY"
+    s_name = f"{prefix}_KRAKEN_API_SECRET" if prefix else "KRAKEN_API_SECRET"
+    key, secret = env.get(k_name), env.get(s_name)
     if not valid_credential(key):
-        deny("blocked_credentials", "Falta KRAKEN_API_KEY válido en el archivo local .env.")
-    decode_b64_secret(secret, "KRAKEN_API_SECRET")
+        deny("blocked_credentials", f"Falta {k_name} válido en el archivo local .env.")
+    decode_b64_secret(secret, s_name)
     return key, secret
 
 
@@ -185,16 +190,18 @@ class KrakenSpotAdapter:
         return check_account(self.env_path, clock=self.clock)
 
     def _env(self):
+        from .subaccounts import credential_prefix_for_service
         env = read_env_file(self.env_path)
-        credentials(env)
+        credentials(env, prefix=credential_prefix_for_service(self.cfg, self.service))
         base_url(env)
         return env
 
     def _private(self, path, params):
         if path not in ENDPOINTS and path != "/0/private/Balance":
             deny("blocked_allowlist", "Endpoint de Kraken Spot no permitido.")
+        from .subaccounts import credential_prefix_for_service
         env = read_env_file(self.env_path)
-        key, secret = credentials(env)
+        key, secret = credentials(env, prefix=credential_prefix_for_service(self.cfg, self.service))
         nonce = next_nonce(self.clock)
         body = {"nonce": nonce, **params}
         postdata = urlencode(body)

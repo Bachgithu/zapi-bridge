@@ -333,7 +333,7 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(status, 200)
             status, body = req("GET", "/api/status")
             self.assertEqual(status, 200)
-            self.assertEqual(body["version"], "0.4.0")
+            self.assertEqual(body["version"], "0.5.0")
             self.assertFalse(body["active"])
             expected = {
                 WH: {"allowed_agents": [A], "require_dual_approval": True, "approver_agents": [B]},
@@ -403,7 +403,7 @@ class CleanDefaultsTests(unittest.TestCase):
             try:
                 status = app.status()
                 self.assertFalse(status["saved"])
-                self.assertEqual(status["version"], "0.4.0")
+                self.assertEqual(status["version"], "0.5.0")
                 for key in ("organization_id", "place_id", "tool_id", "agent_id", "telegram_channel",
                             "github_repo", "calendar_id", "definition_hash"):
                     self.assertEqual(status["config"][key], "")

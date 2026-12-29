@@ -23,7 +23,7 @@ from .transport import HttpTransport, TransportError
 from .webhook import WebhookAdapter, parse_webhook_url
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 SECRETS = {
     "hifas": "HIFAS_BRIDGE_AGENT_KEY",
     "telegram": "ZAPI_TELEGRAM_BOT_TOKEN",
@@ -43,6 +43,7 @@ CONFIG_KEYS = {
     "packaged", "agent_id", "organization_id", "place_id", "tool_id", "tool_version",
     "definition_hash", "allowed_agents", "allowed_organizations", "services",
     "max_writes_per_minute", "max_writes_per_hour", "watch_interval", "service_policies",
+    "owner_agent_id", "subaccounts", "rate_limit_scope", "copy_trading",
 } | {f for fields in SERVICE_FIELDS.values() for f in fields} | {"service_adapters"}
 
 SECRET_ENVS = set(SECRETS.values()) | {READER_ENV}
@@ -316,7 +317,7 @@ class App:
                         if not is_rest_env(v):
                             deny("blocked_credentials", "secret_env_var debe terminar en _SECRET, _TOKEN, _KEY, _PASSWORD o _CREDENTIALS.")
                         continue
-                    if k != "telegram_token_env" and k != "webhook_require_secret" and re.search(
+                    if k not in ("telegram_token_env", "webhook_require_secret", "credential_prefix") and re.search(
                             r"(?i)token|secret|password|passwd|credential|api[_-]?key|authorization|private", str(k)):
                         deny("blocked_credentials", "La configuración importada no debe contener credenciales. Guarda los tokens en la pestaña de servicios.")
                     inspect(v)
@@ -403,7 +404,9 @@ class App:
             deny("blocked_allowlist", "El agente no está en la lista de agentes permitidos.")
         if cfg["organization_id"] not in cfg["allowed_organizations"]:
             deny("blocked_allowlist", "La organización no está en la lista de organizaciones permitidas.")
-        for k, maximum in [("max_writes_per_minute", 3), ("max_writes_per_hour", 10)]:
+        has_tg = "servicio_telegram" in services
+        for k, maximum in [("max_writes_per_minute", 3 if has_tg else 30),
+                           ("max_writes_per_hour", 10 if has_tg else 300)]:
             if type(cfg[k]) is not int or not 1 <= cfg[k] <= maximum:
                 deny("blocked_allowlist", f"Límite no válido: {k}.")
 
@@ -486,6 +489,22 @@ class App:
             return fixed[name]
         if name in EXCHANGE_SECRETS and env_var is None:
             return EXCHANGE_SECRETS[name]
+        if isinstance(name, str) and name.startswith("subaccount:"):
+            # subaccount:<PREFIX>:<KIND>:<key|secret>
+            parts = name.split(":")
+            if len(parts) != 4:
+                deny("blocked_credentials", "Nombre de credencial de subcuenta no válido.")
+            _, prefix, kind, field = parts
+            kind_map = {
+                "binance_spot": "BINANCE",
+                "binance_futures": "BINANCE_FUTURES",
+                "kraken_spot": "KRAKEN",
+                "kraken_futures": "KRAKEN_FUTURES",
+            }
+            if (not re.fullmatch(r"[A-Z][A-Z0-9_]{0,31}", prefix)
+                    or kind not in kind_map or field not in ("key", "secret")):
+                deny("blocked_credentials", "Credencial de subcuenta no válida.")
+            return f"{prefix}_{kind_map[kind]}_API_{field.upper()}"
         if name == "rest" or name.startswith("rest:"):
             service = "servicio_rest" if name == "rest" else name[5:]
             if env_var is not None:
@@ -539,6 +558,39 @@ class App:
                     env.pop(EXCHANGE_URLS[adapter], None)
                 env["BRIDGE_ENABLED"] = "false"
                 self.write_local_env(env)
+
+    def save_subaccounts(self, payload):
+        if not isinstance(payload, dict):
+            deny("blocked_allowlist", "Datos de subcuentas no válidos.")
+        with self.mutex:
+            cfg = self.load_config() if self.config_path.exists() else {}
+            next_cfg = copy.deepcopy(cfg)
+            for k in ("owner_agent_id", "subaccounts", "rate_limit_scope",
+                      "max_writes_per_minute", "max_writes_per_hour"):
+                if k in payload:
+                    if payload[k] is None:
+                        next_cfg.pop(k, None)
+                    else:
+                        next_cfg[k] = payload[k]
+            self.save_config(next_cfg)
+
+    def save_copy_trading(self, payload):
+        if payload is not None and not isinstance(payload, dict):
+            deny("blocked_allowlist", "Datos de copy trading no válidos.")
+        with self.mutex:
+            cfg = self.load_config() if self.config_path.exists() else {}
+            next_cfg = copy.deepcopy(cfg)
+            if payload is None:
+                next_cfg.pop("copy_trading", None)
+            else:
+                next_cfg["copy_trading"] = payload
+            self.save_config(next_cfg)
+
+    def hifas_acl_export(self):
+        from .subaccounts import export_hifas_acl
+        with self.mutex:
+            cfg = self.load_config() if self.config_path.exists() else {}
+            return export_hifas_acl(cfg)
 
     def test_exchange_account(self, adapter):
         """Prueba de conexión de solo lectura con Binance Futuros, Kraken Spot o Kraken Futures."""

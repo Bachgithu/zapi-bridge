@@ -16,7 +16,7 @@ from .transport import NoRedirect, TransportError
 
 DEFAULT_BASE_URL = "https://testnet.binance.vision"
 BINANCE_KEYS = {"adapter", "allowed_symbols", "allowed_sides", "allowed_order_types",
-                "max_notional_usdt", "test_mode"}
+                "max_notional_usdt", "test_mode", "credential_prefix"}
 ENDPOINTS = {
     ("POST", "/api/v3/order/test"),
     ("POST", "/api/v3/order"),
@@ -91,6 +91,10 @@ def validate_binance(c):
         deny("blocked_risk", "max_notional_usdt debe ser un número positivo y finito.")
     if type(c.get("test_mode", True)) is not bool:
         deny("blocked_risk", "test_mode debe ser verdadero o falso.")
+    prefix = c.get("credential_prefix")
+    if prefix is not None and prefix != "":
+        if not isinstance(prefix, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,31}", prefix):
+            deny("blocked_credentials", "credential_prefix no válido; usa MAYUSCULAS_GUION_BAJO.")
     return c
 
 
@@ -103,7 +107,8 @@ def sanitize_order(raw):
         deny("blocked_sanitizer", "La orden de Binance debe ser un objeto JSON válido.")
     if not isinstance(obj, dict):
         deny("blocked_sanitizer", "La orden de Binance debe ser un objeto JSON.")
-    allowed = {"symbol", "side", "type", "quoteOrderQty", "quantity", "price", "timeInForce"}
+    allowed = {"symbol", "side", "type", "quoteOrderQty", "quantity", "price", "timeInForce",
+               "entry_price", "stop_loss", "risk_pct", "equity_pct", "close_pct"}
     if set(obj) - allowed:
         deny("blocked_risk", "La orden de Binance contiene campos no permitidos.")
     return obj
@@ -174,7 +179,7 @@ def read_env_file(path):
             continue
         k, v = line.split("=", 1)
         k, v = k.strip(), v.strip()
-        if k not in wanted:
+        if k not in wanted and not re.fullmatch(r"[A-Z][A-Z0-9_]{0,31}_BINANCE_API_(?:KEY|SECRET)", k):
             continue
         if k in out:
             deny("blocked_credentials", "El archivo local .env contiene variables duplicadas.")
@@ -265,11 +270,18 @@ class BinanceAdapter:
         return check_account(self.env_path, clock=self.clock)
 
     def _credentials(self):
+        from .subaccounts import credential_prefix_for_service
         env = read_env_file(self.env_path)
-        key, secret = env.get("BINANCE_API_KEY"), env.get("BINANCE_API_SECRET")
+        prefix = credential_prefix_for_service(self.cfg, self.service)
+        if prefix:
+            k_name, s_name = f"{prefix}_BINANCE_API_KEY", f"{prefix}_BINANCE_API_SECRET"
+            key, secret = env.get(k_name), env.get(s_name)
+        else:
+            k_name, s_name = "BINANCE_API_KEY", "BINANCE_API_SECRET"
+            key, secret = env.get(k_name), env.get(s_name)
         for v in (key, secret):
             if not v or any(ord(ch) < 33 or ord(ch) > 126 for ch in v):
-                deny("blocked_credentials", "Faltan BINANCE_API_KEY o BINANCE_API_SECRET válidos en el archivo local .env.")
+                deny("blocked_credentials", f"Faltan {k_name} o {s_name} válidos en el archivo local .env.")
         return env, key, secret
 
     def _request(self, method, path, params):

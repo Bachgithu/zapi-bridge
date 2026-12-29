@@ -4,7 +4,10 @@ import time
 from .adapters import DryRunAdapter
 from .security import Blocked, deny, require_live, validate_config, validate_outbox, check_service, adapter_kind
 from .transport import TransportError
+import json
 from .policy import PolicyBlocked, audit_actors, check_policy
+from .subaccounts import rate_limit_scope_for_service
+from .mirror import enrolled_subaccounts, execute_mirror_fanout
 
 class Bridge:
     def __init__(self, cfg, source, ledger, adapters, env=None, live=False, stop_file=None, clock=time.time):
@@ -69,11 +72,22 @@ class Bridge:
                 last = 0 if resource is None else resource["revision"]
                 if revision <= last:
                     deny("blocked_replay", "La revisión ya fue sincronizada o es anterior.")
+                parsed_order = None
+                if isinstance(record, str) and record.lstrip().startswith("{"):
+                    try:
+                        parsed_order = json.loads(record)
+                    except ValueError:
+                        parsed_order = None
                 try:
-                    check_policy(self.cfg, service, state)
+                    check_policy(self.cfg, service, state, order=parsed_order)
                 except PolicyBlocked:
                     self.ledger.record_policy_block(service, revision, request_id)
                     raise
+                if enrolled_subaccounts(self.cfg, service):
+                    return execute_mirror_fanout(
+                        self.cfg, self.ledger, self.adapters,
+                        service, state, ob, record, self.clock,
+                    )
                 recovered = False
                 if ob["previous_revision"] != last:
                     if not self.ledger.only_policy_blocks(service, last, revision):
@@ -82,6 +96,7 @@ class Bridge:
                 if self.ledger.request_used(service, request_id):
                     deny("blocked_replay", "request_id ya utilizado en este servicio.")
 
+                rl_scope, rl_min, rl_hr = rate_limit_scope_for_service(self.cfg, service)
                 action = ob["action_applied"]
                 kind = adapter_kind(self.cfg, service)
                 original_objective = ob["objective"]
@@ -117,7 +132,7 @@ class Bridge:
                             ob["action_applied"] = action
                     if action == "eliminar" and not active:
                         # Ni el estado local ni el nuevo estado aprobado contienen un recurso.
-                        self.ledger.begin(ob, self.clock())
+                        self.ledger.begin(ob, self.clock(), scope=rl_scope)
                         self.ledger.finish(ob, external_id, False)
                         return self.ledger.audit("applied", service=service, revision=revision,
                                                  request_id=request_id, action=action, **actors)
@@ -126,7 +141,7 @@ class Bridge:
                 if action in ("actualizar", "eliminar") and not active:
                     deny("blocked_integrity", "No existe un recurso externo activo.")
 
-                self.ledger.check_rate(self.cfg, self.clock())
+                self.ledger.check_rate(self.cfg, self.clock(), scope=rl_scope, max_per_minute=rl_min, max_per_hour=rl_hr)
                 adapter = self.adapters.get(service)
                 if adapter is None:
                     deny("blocked_allowlist", "No hay adaptador para el servicio.")

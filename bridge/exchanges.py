@@ -91,6 +91,24 @@ def parse_record(raw, label):
     return obj
 
 
+
+SUBACCOUNT_ENV_RE = re.compile(
+    r"^[A-Z][A-Z0-9_]{0,31}_(?:BINANCE|BINANCE_FUTURES|KRAKEN|KRAKEN_FUTURES)_API_(?:KEY|SECRET)$"
+)
+CRED_PREFIX_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,31}$")
+
+
+def _is_subaccount_exchange_env(name):
+    return isinstance(name, str) and SUBACCOUNT_ENV_RE.fullmatch(name) is not None
+
+
+def check_credential_prefix(c):
+    prefix = c.get("credential_prefix")
+    if prefix is not None and prefix != "":
+        if not isinstance(prefix, str) or not CRED_PREFIX_RE.fullmatch(prefix):
+            deny("blocked_credentials", "credential_prefix no válido; usa MAYUSCULAS_GUION_BAJO.")
+    return prefix or None
+
 def read_env_file(path, wanted=ALL_ENVS):
     """Lee exclusivamente el archivo local .env; nunca usa el entorno del proceso."""
     if path is None:
@@ -111,7 +129,7 @@ def read_env_file(path, wanted=ALL_ENVS):
             continue
         k, v = line.split("=", 1)
         k, v = k.strip(), v.strip()
-        if k not in wanted:
+        if k not in wanted and not _is_subaccount_exchange_env(k):
             continue
         if k in out:
             deny("blocked_credentials", "El archivo local .env contiene variables duplicadas.")

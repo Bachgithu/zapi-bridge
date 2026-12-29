@@ -73,7 +73,19 @@ class Ledger:
             active INTEGER NOT NULL,
             revision INTEGER NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS writes (at REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS writes (at REAL NOT NULL, scope TEXT NOT NULL DEFAULT 'global');
+        CREATE TABLE IF NOT EXISTS mirror_entries (
+            master_service TEXT NOT NULL,
+            master_request_id TEXT NOT NULL,
+            subaccount_id TEXT NOT NULL,
+            target_service TEXT NOT NULL,
+            status TEXT NOT NULL,
+            quantity TEXT,
+            external_id TEXT,
+            reason TEXT,
+            created REAL NOT NULL,
+            PRIMARY KEY(master_service, master_request_id, subaccount_id)
+        );
         CREATE TABLE IF NOT EXISTS policy_blocks (
             service TEXT NOT NULL,
             revision INTEGER NOT NULL,
@@ -81,6 +93,9 @@ class Ledger:
             PRIMARY KEY(service, revision)
         );
         """)
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(writes)").fetchall()}
+        if "scope" not in cols:
+            self.db.execute("ALTER TABLE writes ADD COLUMN scope TEXT NOT NULL DEFAULT 'global'")
         binding_data = {
             k: cfg[k] for k in ["agent_id", "place_id", "tool_id", "tool_version",
                                 "definition_hash", "calendar_id", "github_repo"]
@@ -222,20 +237,43 @@ class Ledger:
         return self.db.execute(
             "SELECT 1 FROM entries WHERE service=? AND request_id=?", (service, request_id)).fetchone() is not None
 
-    def check_rate(self, cfg, now):
-        minute = self.db.execute("SELECT COUNT(*) FROM writes WHERE at>?", (now - 60,)).fetchone()[0]
-        hour = self.db.execute("SELECT COUNT(*) FROM writes WHERE at>?", (now - 3600,)).fetchone()[0]
-        if minute >= cfg.get("max_writes_per_minute", 3):
+    def check_rate(self, cfg, now, scope="global", max_per_minute=None, max_per_hour=None):
+        if scope == "global":
+            minute = self.db.execute("SELECT COUNT(*) FROM writes WHERE at>?", (now - 60,)).fetchone()[0]
+            hour = self.db.execute("SELECT COUNT(*) FROM writes WHERE at>?", (now - 3600,)).fetchone()[0]
+        else:
+            minute = self.db.execute("SELECT COUNT(*) FROM writes WHERE scope=? AND at>?", (scope, now - 60)).fetchone()[0]
+            hour = self.db.execute("SELECT COUNT(*) FROM writes WHERE scope=? AND at>?", (scope, now - 3600)).fetchone()[0]
+        cap_min = cfg.get("max_writes_per_minute", 3) if max_per_minute is None else max_per_minute
+        cap_hr = cfg.get("max_writes_per_hour", 10) if max_per_hour is None else max_per_hour
+        if minute >= cap_min:
             deny("blocked_rate_limit", "Se alcanzó el máximo de escrituras por minuto.")
-        if hour >= cfg.get("max_writes_per_hour", 10):
+        if hour >= cap_hr:
             deny("blocked_rate_limit", "Se alcanzó el máximo de escrituras por hora.")
 
-    def begin(self, ob, now):
+    def record_write(self, now, scope="global"):
+        with self.db:
+            self.db.execute("INSERT INTO writes(at, scope) VALUES(?, ?)", (now, scope))
+
+    def mirror_entry(self, master_service, master_request_id, subaccount_id):
+        return self.db.execute(
+            "SELECT * FROM mirror_entries WHERE master_service=? AND master_request_id=? AND subaccount_id=?",
+            (master_service, master_request_id, subaccount_id),
+        ).fetchone()
+
+    def record_mirror(self, master_service, master_request_id, subaccount_id, target_service, status, quantity, external_id, reason, now):
+        with self.db:
+            self.db.execute(
+                "INSERT OR IGNORE INTO mirror_entries(master_service,master_request_id,subaccount_id,target_service,status,quantity,external_id,reason,created) VALUES(?,?,?,?,?,?,?,?,?)",
+                (master_service, master_request_id, subaccount_id, target_service, status, quantity, external_id, reason, now),
+            )
+
+    def begin(self, ob, now, scope="global"):
         with self.db:
             self.db.execute(
                 "INSERT INTO entries(service,revision,request_id,status,action,created) VALUES(?,?,?,?,?,?)",
                 (ob["service"], ob["revision"], ob["request_id"], "pending", ob["action_applied"], now))
-            self.db.execute("INSERT INTO writes(at) VALUES(?)", (now,))
+            self.db.execute("INSERT INTO writes(at, scope) VALUES(?, ?)", (now, scope))
 
     def telegram_message(self, service):
         return self.db.execute(
