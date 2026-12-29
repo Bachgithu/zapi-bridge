@@ -29,8 +29,9 @@
   <nav class="tabs" role="tablist">
     <button type="button" role="tab" data-tab="hifas"><span>01</span><b data-i18n="tabHifas"></b></button>
     <button type="button" role="tab" data-tab="services"><span>02</span><b data-i18n="tabServices"></b></button>
-    <button type="button" role="tab" data-tab="control"><span>03</span><b data-i18n="tabControl"></b></button>
-    <button type="button" role="tab" data-tab="trading"><span>04</span><b data-i18n="tabTrading"></b></button>
+    <button type="button" role="tab" data-tab="exchanges"><span>03</span><b data-i18n="tabExchanges"></b></button>
+    <button type="button" role="tab" data-tab="control"><span>04</span><b data-i18n="tabControl"></b></button>
+    <button type="button" role="tab" data-tab="trading"><span>05</span><b data-i18n="tabTrading"></b></button>
   </nav>
   <div id="notice" class="notice hidden" role="status" aria-live="polite"></div>
 
@@ -75,6 +76,14 @@
     </div>
     <p class="hint local-http-note" data-i18n="localHttpNote"></p>
     <div id="service-grid" class="service-grid"></div>
+  </section>
+
+  <section id="tab-exchanges" class="tab hidden">
+    <div class="section-head compact"><div><h2 data-i18n="tabExchanges"></h2><p data-i18n="exchangesDesc"></p></div>
+      <div class="privacy"><span class="dot"></span><span data-i18n="privacy"></span></div>
+    </div>
+    <p class="hint local-http-note" data-i18n="localHttpNote"></p>
+    <div id="exchange-grid" class="service-grid"></div>
   </section>
 
   <section id="tab-control" class="tab hidden">

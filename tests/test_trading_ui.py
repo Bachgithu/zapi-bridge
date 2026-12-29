@@ -207,6 +207,56 @@ class TradingUITests(unittest.TestCase):
             self.assertFalse(await visible("import-copy-risk"))
         self.run_browser(go)
 
+    def test_exchanges_tab_and_copy_controls(self):
+        app = self.panel.app
+        c = app.load_config()
+        c["service_adapters"]["servicio_kraken_spot"] = app.example()["service_adapters"]["servicio_kraken_spot"]
+        app.save_config(c)
+
+        async def go(cdp):
+            click = lambda sel: cdp.js(f"document.querySelector({json.dumps(sel)}).click()")
+            text = lambda i: cdp.js(f"document.getElementById({json.dumps(i)}).innerText")
+            await click('[data-lang="en"]')
+            await click('[data-tab="exchanges"]')
+            x, s = await text("exchange-grid"), await cdp.js("document.getElementById('service-grid').textContent")
+            for name in ("Binance", "Kraken"):
+                self.assertIn(name, x)
+                self.assertNotIn(name, s)
+            for name in ("Telegram", "GitHub"):
+                self.assertIn(name, s)
+                self.assertNotIn(name, x)
+            self.assertNotIn("Bybit", x)
+            await click('[data-tab="trading"]')
+            i = f"{STRAT}-follower_self"
+            await self.wait_for(cdp, f"!!document.getElementById('cc-stop-{i}')")
+            self.assertIn("Stop copying", await text("cc-root"))
+            await click(f"#cc-stop-{i}")
+            await self.wait_for(cdp, f"!!document.getElementById('cc-close-{i}')")
+            await click(f"#cc-new-{i}")
+            await self.wait_for(cdp, f"!!document.getElementById('cc-resume-{i}')")
+            self.assertEqual(app.copy_overview()["copies"][0]["stopped"]["mode"], "new_entries")
+            await click(f"#cc-resume-{i}")
+            await self.wait_for(cdp, f"!!document.getElementById('cc-stop-{i}')")
+            await self.set_value(cdp, "tr-g-sizing_mode", "mirror_leader")
+            await self.set_value(cdp, "tr-g-slippage_policy", "limit")
+            await click("#tr-gsave")
+            for _ in range(50):
+                if app.load_config()["copy_trading"]["strategies"][STRAT]["sizing_mode"] == "mirror_leader":
+                    break
+                await asyncio.sleep(0.1)
+            self.assertEqual(app.load_config()["copy_trading"]["strategies"][STRAT]["slippage_policy"], "limit")
+            await asyncio.sleep(0.5)
+            for k, v in (("ld-key", "servicio_mine"), ("ld-tradingview", "true"), ("ld-daily_max_loss_pct", "3")):
+                await self.set_value(cdp, k, v)
+            await click("#ld-save")
+            await self.wait_for(cdp, "!!document.getElementById('ld-key-tradingview-servicio_mine')")
+            self.assertEqual(app.load_config()["leader"]["tradingview_port"], 8789)
+            await click("#ld-key-tradingview-servicio_mine")
+            await self.wait_for(cdp, "!!document.getElementById('ld-out')")
+            await click('[data-lang="es"]')
+            self.assertIn("Dejar de copiar", await text("cc-root"))
+        self.run_browser(go)
+
 
 if __name__ == "__main__":
     unittest.main()

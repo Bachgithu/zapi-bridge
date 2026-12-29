@@ -14,7 +14,7 @@ es: {
  dual_approval_required:"Requiere aprobación de un segundo agente.",
  approver_not_allowed:"El agente que confirmó la orden no está en la lista de agentes aprobadores de este servicio.",
  tagline:"Tus agentes actúan. Tus claves se quedan contigo.",
- tabHifas:"Hifas y ZAPI", tabServices:"Servicios y credenciales locales", tabControl:"Control y auditoría",
+ tabHifas:"Hifas y ZAPI", tabServices:"Servicios y credenciales locales", tabExchanges:"Exchanges", exchangesDesc:"Conecta tus cuentas de exchange. Usa llaves sin permiso de retiro; nunca salen de esta computadora.", tabControl:"Control y auditoría",
  paused:"PAUSADO", active:"ACTIVO", stop:"Parar", activate:"Activar",
  hifasTitle:"Conecta tu organización de hifas",
  hifasDesc:"Fija la organización, el contrato HEL y el agente que este puente puede leer.",
@@ -96,7 +96,7 @@ en: {
  dual_approval_required:"Requires approval from a second agent.",
  approver_not_allowed:"The agent that confirmed this order is not in this service's approver agents list.",
  tagline:"Your agents take action. Your keys stay with you.",
- tabHifas:"Hifas and ZAPI", tabServices:"Services and local credentials", tabControl:"Control and audit",
+ tabHifas:"Hifas and ZAPI", tabServices:"Services and local credentials", tabExchanges:"Exchanges", exchangesDesc:"Connect your exchange accounts. Use keys without withdrawal permission; they never leave this computer.", tabControl:"Control and audit",
  paused:"PAUSED", active:"ACTIVE", stop:"Stop", activate:"Activate",
  hifasTitle:"Connect your hifas organization",
  hifasDesc:"Pin the organization, HEL contract, and agent this bridge can read.",
@@ -715,8 +715,8 @@ function renderForms() {
  for (const [k,v] of Object.entries(placeholders)) $(k).setAttribute("placeholder",v);
  for (const k of ["allowed_agents","allowed_organizations"]) $(k).value = (c[k] || []).join(", ");
  $("hifas-secret").replaceChildren(secretControl("hifas"));
- const grid = $("service-grid");
- grid.replaceChildren();
+ const grid = $("service-grid"), xgrid = $("exchange-grid");
+ grid.replaceChildren(); xgrid.replaceChildren();
  syncCustomServices(c);
  for (const s of SERVICES) {
    const enabled = c.services.includes(s.id);
@@ -820,7 +820,7 @@ function renderForms() {
    } else {
      card.append(extra, policies, secretControl(s.key, s.key === "webhook"));
    }
-   grid.append(card);
+   (s.adapter === "binance_spot" || EXCHANGE_KINDS.includes(s.adapter) ? xgrid : grid).append(card);
  }
  const interval = String(c.watch_interval || 30);
  if (![...$("interval").options].some(o => o.value === interval))
@@ -994,7 +994,7 @@ document.querySelectorAll("[data-lang]").forEach(b => b.addEventListener("click"
    if (!$("result").classList.contains("hidden") && lastShownResult) showResult(lastShownResult);
  }
 }));
-for (const id of ["tab-hifas","tab-services"]) {
+for (const id of ["tab-hifas","tab-services","tab-exchanges"]) {
  $(id).addEventListener("input", e => {
    if (e.target.type !== "password" && e.target.id !== "import-json" && e.target.type !== "file" && !e.target.dataset.local) dirty = true;
  });
@@ -1088,7 +1088,7 @@ $("audit-filter").addEventListener("change", () => state && renderAudit());
 
 translate();
 const initial = location.hash.slice(1);
-selectTab(["hifas","services","control","trading"].includes(initial) ? initial : "services");
+selectTab(["hifas","services","exchanges","control","trading"].includes(initial) ? initial : "services");
 refresh(true);
 setInterval(() => refresh(false), 2000);
 
@@ -1104,11 +1104,19 @@ const trLabels = {
  blocked_unsupported:["No admitido por el exchange","Unsupported by exchange"],
  blocked_follower_guard:["Bloqueado por tus reglas","Blocked by your rules"],
  skipped_already_copied:["Ya copiado","Already copied"], skipped_no_position:["Sin posición","No position"],
- skipped_below_min_notional:["Bajo el mínimo","Below minimum"], monitor:["Seguimiento","Monitoring"]
+ skipped_below_min_notional:["Bajo el mínimo","Below minimum"], monitor:["Seguimiento","Monitoring"],
+ blocked_price_deviation:["Omitida por deslizamiento","Skipped: slippage"],
+ copy_stopped:["Copia detenida","Copying stopped"], copy_resumed:["Copia reanudada","Copying resumed"],
+ copy_halted:["Pausada por el líder","Halted by leader"], skipped_copy_stopped:["Copia detenida: omitida","Copying stopped: skipped"],
+ skipped_leader_halted:["Líder en pausa: omitida","Leader halted: skipped"], skipped_tp_already_hit:["TP ya ejecutado","TP already filled"],
+ leader_published:["Publicado como líder","Published as leader"], leader_halted:["Estrategia pausada","Strategy halted"],
+ blocked_leader_halted:["Estrategia en pausa","Strategy halted"], skipped_leader_stream:["Estrategia propia","Own strategy"],
+ skipped_no_stop:["Sin stop: no publicada","No stop: not published"], blocked_publish:["No se pudo publicar","Could not publish"],
+ leader_watch_fallback:["Vigilante por consulta","Watcher polling"], blocked_stats_rewritten:["Historial alterado","History rewritten"]
 };
 const trActions = () => ({open:L("Abrir","Open"), close:L("Cerrar","Close"), cancel_entry:L("Cancelar entrada","Cancel entry"),
  modify_entry:L("Modificar entrada","Modify entry"), move_stop:L("Mover stop","Move stop"),
- modify_tp:L("Modificar take profit","Modify take profit"), set_trailing:L("Trailing stop","Trailing stop")});
+ modify_tp:L("Modificar take profit","Modify take profit"), set_trailing:L("Trailing stop","Trailing stop"), halt:L("Pausar","Halt"), resume:L("Reanudar","Resume")});
 function trTranslateLabels() {
  for (const [k,[es,en]] of Object.entries(trLabels)) { T.es[k]=es; T.en[k]=en; }
  const names = trActions();
@@ -1266,10 +1274,14 @@ function trGuards(c) {
   ["breakeven_after_tp",L("Forzar breakeven tras","Force breakeven after"),[1,2,3,4].map(n => [String(n),"TP"+n])],
   ["max_trailing_pct",L("Trailing máximo (%)","Max trailing (%)"),"num","2"],
   ["fallback_trailing_pct",L("Trailing si el líder no pone (%)","Trailing when leader sets none (%)"),"num","1.5"],
-  ["max_entry_deviation_pct",L("Desvío máx. de precio (%)","Max price deviation (%)"),"num","1"],
+  ["max_entry_deviation_pct",L("Deslizamiento máx. (%)","Max slippage (%)"),"num",a.sub ? "1" : "0.5"],
+  ["slippage_policy",L("Si se supera el deslizamiento","When slippage is exceeded"),[["skip",L("Omitir la entrada","Skip the entry")],["limit",L("Convertir en límite","Convert to limit")]]],
+  ["slippage_limit_tolerance_pct",L("Tolerancia del límite (%)","Limit tolerance (%)"),"num","0"],
+  ["slippage_limit_ttl_s",L("Vigencia del límite (s)","Limit lifetime (s)"),"int","300"],
   ["max_risk_pct",L("Riesgo máximo (%)","Max risk (%)"),"num","3"]];
  if (a.sub) defs.unshift(["managed_trades",L("Gestionar todas las órdenes","Manage every order"),"bool"]);
- else defs.push(["max_leverage",L("Apalancamiento máximo","Max leverage"),"int","5"], ["max_notional_usdt",L("Importe máximo (USDT)","Max notional (USDT)"),"num","5000"]);
+ else defs.push(["sizing_mode",L("Cálculo del tamaño","Position sizing"),[["mirror_leader",L("Copiar el tamaño del líder","Mirror the leader's size")],["risk_pct",L("Riesgo %","Risk %")],["equity_pct",L("Capital %","Equity %")]]],
+   ["max_leverage",L("Apalancamiento máximo","Max leverage"),"int","5"], ["max_notional_usdt",L("Importe máximo (USDT)","Max notional (USDT)"),"num","5000"]);
  const save = cfgNew => a.copy ? api("/api/copy-trading", {copy_trading:cfgNew.copy_trading}) : api("/api/subaccounts", {subaccounts:cfgNew.subaccounts});
  const f = trForm("tr-g", defs, a.v, L("Por defecto","Default"));
  return trPanel(title, desc, selL, f.box,
@@ -1277,7 +1289,7 @@ function trGuards(c) {
   el("div", {class:"tr-actions"}, [trButton("tr-gsave", L("Guardar protecciones","Save protections"), async () => {
     const n = trClone(state.config), o = a.path(n), got = f.read();
     for (const [k] of defs) {
-      if (got[k] === undefined) delete o[k];
+      if (got[k] === undefined) { if (k !== "sizing_mode") delete o[k]; }
       else o[k] = k.startsWith("allowed_") ? [got[k]] : k === "breakeven_after_tp" ? Number(got[k]) : got[k];
     }
     await save(n); await trSaved(L("Protecciones guardadas.","Protections saved."));
@@ -1380,16 +1392,122 @@ function trRenderList() {
    el("div", {class:"mono muted", text:x.orders.filter(o => o.state === "open").map(o => o.leg+" "+o.qty+" @ "+([o.price,o.tp,o.stop].filter(Boolean).join("/") || o.callback+"%")).join("  |  ")})
  ])) : [el("p", {class:"muted", text:L("Todavía no hay operaciones.","No trades yet.")})]));
 }
+// ---------- copy controls and leader mode ----------
+let ccData = {copies:[], leader:{}, leader_running:false}, ccSig = "", ccOpen = null, ccSecret = null;
+async function ccLoad() { try { ccData = await api("/api/copy-control"); ccRender(); } catch (_) {} }
+const ccWhen = s => new Date(s*1000).toLocaleString(lang);
+const ccWhy = r => ({daily_loss:L("pérdida diaria máxima","daily max loss"), daily_trades:L("máximo de operaciones del día","daily max trades"), manual:L("pausa manual","manual halt")})[r] || r;
+async function ccAct(row, action, mode) {
+ const body = {strategy:row.strategy, account:row.account, action};
+ if (mode) body.mode = mode;
+ await api("/api/copy-control", body);
+ ccOpen = null; await ccLoad(); trLoad();
+ notice(action === "stop" ? L("Copia detenida.","Copying stopped.") : L("Copia reanudada.","Copying resumed."));
+}
+async function ccLead(strategy, action, channel) {
+ const r = await api("/api/leader/control", channel ? {strategy, action, channel} : {strategy, action});
+ if (r.key) ccSecret = {strategy, text:r.key};
+ if (r.bundle) ccSecret = {strategy, text:JSON.stringify({stats:r.stats, bundle:r.bundle}, null, 2)};
+ ccSig = ""; await ccLoad();
+}
+function ccRow(row) {
+ const id = row.strategy+"-"+row.account, st = row.stopped;
+ const state_ = st ? (st.close_pending ? L("Detenida · cerrando posiciones","Stopped · closing positions") : L("Detenida","Stopped"))
+   : row.halted ? L("Pausada por el líder: ","Halted by leader: ")+ccWhy(row.halted.reason)+" → "+ccWhen(row.halted.until) : L("Copiando","Copying");
+ const closeAll = () => trButton("cc-close-"+id, L("Detener y cerrar todas las posiciones copiadas","Stop and close all copied positions"), async () => {
+   if (confirm(L("¿Cerrar a mercado todas las posiciones copiadas de esta estrategia?","Close every copied position of this strategy at market?"))) await ccAct(row, "stop", "close_all");
+ }, "cc-danger");
+ const btns = [];
+ if (st) {
+   if (!st.close_pending) btns.push(trButton("cc-resume-"+id, L("Reanudar","Resume"), () => ccAct(row, "resume"), "primary"));
+   if (!st.close_pending && row.open) btns.push(closeAll());
+ } else if (ccOpen === id) {
+   btns.push(trButton("cc-new-"+id, L("Detener solo entradas nuevas (seguir gestionando las abiertas)","Stop new entries only (keep managing open trades)"), () => ccAct(row, "stop", "new_entries"), "cc-danger"),
+     closeAll(), trButton("cc-cancel-"+id, L("Cancelar","Cancel"), async () => { ccOpen = null; ccRender(); }));
+ } else btns.push(trButton("cc-stop-"+id, L("Dejar de copiar","Stop copying"), async () => { ccOpen = id; ccRender(); }, "cc-danger"));
+ return el("div", {class:"cc-row"+(st ? " off" : "")}, [el("div", {}, [el("b", {text:row.strategy+(row.account === "follower_self" ? "" : " → "+row.account)}),
+   el("p", {class:"hint", text:state_+" · "+L("abiertas: ","open: ")+row.open})]), el("div", {class:"tr-actions"}, btns)]);
+}
+function ccLeadRow(s, r) {
+ const names = {stream:L("en tiempo real","real time"), poll:L("consulta periódica","polling"), error:L("con error","error"), starting:"…"};
+ const info = [r.halted ? L("Pausada: ","Halted: ")+ccWhy(r.halted.reason)+" → "+ccWhen(r.halted.until) : ccData.leader_running ? L("Activa","Active") : L("Inicia la vigilancia real para publicar","Start live watching to publish"),
+   L("hoy: ","today: ")+r.trades_today+L(" op. · "," trades · ")+r.pnl_today_pct+"%"];
+ if (r.watch && r.transport) info.push(names[r.transport] || r.transport);
+ if (r.queued) info.push(L("en cola: ","queued: ")+r.queued);
+ const btns = [r.halted ? (r.halted.reason === "manual" ? trButton("ld-resume-"+s, L("Reanudar","Resume"), () => ccLead(s,"resume"), "primary") : null)
+   : trButton("ld-halt-"+s, L("Pausar hasta mañana","Halt until tomorrow"), () => ccLead(s,"halt"), "cc-danger")].filter(Boolean);
+ for (const ch of r.signals) btns.push(trButton("ld-key-"+ch+"-"+s, (r.keys_set.includes(ch) ? L("Cambiar clave ","Rotate key ") : L("Crear clave ","Create key "))+(ch === "api" ? "API" : "TradingView"), () => ccLead(s,"rotate_key",ch)));
+ if ((((state.config.leader || {}).strategies || {})[s] || {}).stats_key) btns.push(trButton("ld-stats-"+s, L("Ver historial firmado","Show signed history"), () => ccLead(s,"stats")));
+ const kids = [el("div", {}, [el("b", {text:L("Líder · ","Leader · ")+s}), el("p", {class:"hint", text:info.join(" · ")})]), el("div", {class:"tr-actions"}, btns)];
+ if (ccSecret && ccSecret.strategy === s) kids.push(el("pre", {id:"ld-out", class:"cc-out", text:ccSecret.text}),
+   trButton("ld-hide", L("Ocultar","Hide"), async () => { ccSecret = null; ccRender(); }, "link"));
+ return el("div", {class:"cc-row"+(r.halted ? " off" : "")}, kids);
+}
+function ccRender() {
+ const root = $("cc-root");
+ if (!root) return;
+ const sig = JSON.stringify([lang, ccData, ccOpen, ccSecret]);
+ if (sig === ccSig) return;
+ ccSig = sig;
+ const rows = [...ccData.copies.map(ccRow), ...Object.entries(ccData.leader).map(([s,r]) => ccLeadRow(s,r))];
+ root.replaceChildren(...(rows.length ? [trPanel(L("Control de copia","Copy controls"),
+   L("Se aplica al instante y no pausa el resto del puente.","Applies immediately and does not pause the rest of the bridge."), ...rows)] : []));
+}
+function ccLeader(c) {
+ const lead = c.leader || {}, all = lead.strategies || {};
+ const key = trDraft.lkey ?? (Object.keys(all)[0] || "");
+ const v = trClone(all[key] || {});
+ const chans = v.signals || [];
+ v.api = chans.includes("api"); v.tradingview = chans.includes("tradingview");
+ const [keyL,keyC] = trField("ld-key", L("Estrategia (servicio_…)","Strategy (servicio_…)"), key, null, "servicio_mi_estrategia");
+ keyC.addEventListener("change", () => { const k = keyC.value.trim(); if (k !== key && all[k]) { trDraft.lkey = k; trRender(); } });
+ const picks = el("div", {class:"tr-pick"}, Object.keys(all).map(k => trButton("ld-pick-"+k, k, async () => { trDraft.lkey=k; trRender(); }, k===key ? "primary" : "secondary")));
+ const svcs = Object.entries(c.service_adapters || {}).filter(([s,o]) => trVenues[o.adapter] && c.services.includes(s)).map(([s,o]) => [s, trVenues[o.adapter]+" · "+s]);
+ const defs = [["service",L("Cuenta de exchange","Exchange account"),svcs],
+  ["watch",L("Copiar mis operaciones manuales","Auto-copy my manual trades"),"bool"],
+  ["tradingview",L("Recibir alertas de TradingView","Accept TradingView alerts"),"bool"],
+  ["api",L("Recibir señales de mi app (API local)","Accept signals from my app (local API)"),"bool"],
+  ["daily_max_loss_pct",L("Pérdida diaria máxima (%)","Daily max loss (%)"),"num","3"],
+  ["daily_max_trades",L("Máx. operaciones por día","Max trades per day"),"int","5"],
+  ["day_utc_offset_min",L("Zona del día (min respecto a UTC)","Day timezone (minutes from UTC)"),"int","-300"],
+  ["group_window_s",L("Espera para detectar SL/TP (s)","Wait for SL/TP (s)"),"int","10"],
+  ["default_risk_pct",L("Riesgo por defecto en señales (%)","Default risk for signals (%)"),"num","1"],
+  ["stats_key",L("Clave HEL de estadísticas","HEL stats key"),"text","servicio_stats"]];
+ const f = trForm("ld", defs, v, L("Por defecto","Default"));
+ const save = next => api("/api/leader", {leader:Object.keys(next.strategies).length ? next : null});
+ return trPanel(L("Modo líder","Leader mode"),
+  L("Publica automáticamente lo que operas en tu exchange o las señales de tu estrategia. Requiere la clave del agente de hifas y la vigilancia real activa. HEL solo registra y reparte las órdenes; las estrategias corren fuera de HEL.",
+    "Automatically publishes what you trade on your exchange or your strategy's signals. Needs the hifas agent key and live watching. HEL only records and distributes orders; strategies run outside HEL."),
+  picks, keyL, f.box,
+  el("p", {class:"hint", text:L("API local: http://127.0.0.1:"+(lead.signal_port || 8788)+"/v1/signals/<estrategia>. TradingView: puerto "+(lead.tradingview_port || 8789)+", ruta /tv/<estrategia>, a través de tu propio túnel HTTPS. Ver docs/LEADER_AUTOMATION.md.",
+    "Local API: http://127.0.0.1:"+(lead.signal_port || 8788)+"/v1/signals/<strategy>. TradingView: port "+(lead.tradingview_port || 8789)+", path /tv/<strategy>, through your own HTTPS tunnel. See docs/LEADER_AUTOMATION.md.")}),
+  el("div", {class:"tr-actions"}, [
+   trButton("ld-save", L("Guardar estrategia","Save strategy"), async () => {
+     const k = keyC.value.trim(), got = f.read(), o = trClone(all[k] || {}), next = trClone(lead);
+     for (const [d] of defs) { if (got[d] === undefined) delete o[d]; else o[d] = got[d]; }
+     o.signals = ["api","tradingview"].filter(x => o[x]); delete o.api; delete o.tradingview;
+     if (o.signals.includes("tradingview") && !next.tradingview_port) next.tradingview_port = 8789;
+     next.strategies = {...(next.strategies || {}), [k]:o};
+     trDraft.lkey = k; await save(next); await trSaved(L("Estrategia guardada.","Strategy saved."));
+   }, "primary"),
+   trButton("ld-new", L("Nueva","New"), async () => { trDraft.lkey=""; trRender(); }),
+   ...(all[key] ? [trButton("ld-del", L("Eliminar","Delete"), async () => { const n = trClone(lead); delete n.strategies[key]; delete trDraft.lkey; await save(n); await trSaved(L("Estrategia eliminada.","Strategy deleted.")); }, "link")] : [])]));
+}
+
 async function trLoad() {
  trLast = Date.now();
  try { const d = await api("/api/trades"); const had = Object.keys(trData.capabilities).length; trData = d;
    if (!had && $("tr-caps")) $("tr-caps").replaceChildren(trTable()); trRenderList(); } catch (_) {}
+ await ccLoad();
 }
 function trRender() {
  const c = state.config;
- $("trading-root").replaceChildren(
+ ccSig = "";
+ $("trading-root").replaceChildren(el("div", {id:"cc-root"}),
    trPanel(L("Operaciones","Trades"), L("El puente revisa las ejecuciones en cada ciclo de vigilancia. Deja la vigilancia activa y usa un intervalo corto (10 s).","The bridge checks fills on every watch cycle. Keep watching on with a short interval (10 s)."), el("div", {id:"tr-list"})),
-   trProfiles(c), trGuards(c), trBuilder(c), el("div", {id:"tr-caps"}, [trTable()]));
+   trProfiles(c), trGuards(c), trBuilder(c), ccLeader(c), el("div", {id:"tr-caps"}, [trTable()]));
+ ccRender();
+ if (tab === "trading") ccLoad();
  trRenderList();
  trUpdateRiskWarnings();
 }
@@ -1421,7 +1539,7 @@ function syncTradingUI() {
  if (!state || !state.config) return;
  const c = state.config;
  trUpdateRiskWarnings();
- const sig = JSON.stringify([lang, c.agent_id, c.copy_trading, c.subaccounts, c.owner_agent_id, c.trading_profiles, c.rate_limit_scope]);
+ const sig = JSON.stringify([lang, c.agent_id, c.copy_trading, c.subaccounts, c.owner_agent_id, c.trading_profiles, c.rate_limit_scope, c.leader]);
  if (tab === "trading" && Date.now() - trLast > 10000) trLoad();
  if (sig === trSig) return;
  trSig = sig;

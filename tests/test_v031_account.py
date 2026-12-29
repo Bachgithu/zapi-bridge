@@ -357,7 +357,7 @@ class UiAccountTests(AccountBase):
         self.assertIn("keyWithdraw === true) box.append", js)
         self.assertNotIn("canWithdraw: ", js)
         html = (Path(__file__).resolve().parents[1] / "bridge" / "web" / "index.html").read_text(encoding="utf-8")
-        self.assertEqual(html.count('data-i18n="localHttpNote"'), 2)
+        self.assertEqual(html.count('data-i18n="localHttpNote"'), 3)
         self.assertIn("Este panel corre solo en tu computador (127.0.0.1, sin salir a internet).", js)
         self.assertIn("This panel runs strictly on your computer (127.0.0.1, no internet traffic).", js)
         self.assertEqual(self.app.status()["version"], "0.5.0")
