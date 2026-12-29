@@ -18,6 +18,7 @@ from bridge.ledger import Ledger
 from bridge.policy import ApprovedState, PolicyBlocked, attach_approval, check_policy
 from bridge.security import Blocked, validate_config
 from bridge.subaccounts import export_hifas_acl
+from bridge.trade_sim import SimTradeAdapter
 
 OWNER = "ag_1111111111111111"
 READER_A = "ag_2222222222222222"
@@ -61,42 +62,19 @@ class FakeSource:
         return self.states.get(service)
 
 
-class SimSubaccountAdapter:
-    """Simulated exchange adapter with independent equity, open position, exchange filters, and order log."""
+class SimSubaccountAdapter(SimTradeAdapter):
+    """Simulated exchange with independent equity, filters, and an optional outage."""
 
-    def __init__(self, equity, position_qty=0, step_size="0.001", tick_size="0.1", min_notional="5.0",
-                 fail_on_create=False, label="sim"):
-        self.equity = equity
-        self.position_qty = position_qty
-        self.filters = {"step_size": step_size, "tick_size": tick_size, "min_notional": min_notional}
-        self.fail_on_create = fail_on_create
-        self.label = label
-        self.orders = []
-        self.message = None
+    def __init__(self, equity, fail_on_create=False, label="sim", **_):
+        super().__init__(equity=equity, price=100000)
+        if fail_on_create:
+            def down(_symbol):
+                raise RuntimeError(f"Simulated exchange outage on {label}")
+            self.trade_venue.filters = down
 
-    def get_equity(self, symbol=None):
-        return self.equity
-
-    def get_position(self, symbol):
-        return self.position_qty
-
-    def exchange_filters(self, symbol):
-        return dict(self.filters)
-
-    def preflight_order(self, action, external_id, record, ob, state):
-        return None
-
-    def create(self, record, ob):
-        if self.fail_on_create:
-            raise RuntimeError(f"Simulated exchange outage on {self.label}")
-        parsed = json.loads(record)
-        self.orders.append(parsed)
-        qty = float(parsed.get("quantity", 0))
-        if parsed.get("reduceOnly"):
-            self.position_qty = max(0.0, self.position_qty - qty)
-        else:
-            self.position_qty += qty
-        return f"sim_{self.label}_{len(self.orders)}"
+    @property
+    def orders(self):
+        return [o for o in self.trade_venue.orders.values() if o.get("leg") == "entry"]
 
 
 def base_cfg(services, service_adapters, **extra):

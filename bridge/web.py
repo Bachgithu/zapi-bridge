@@ -108,6 +108,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"config": self.server.app.example()})
             if path == "/api/hifas-acl-export":
                 return self._send(200, self.server.app.hifas_acl_export())
+            if path == "/api/trades":
+                return self._send(200, self.server.app.trades())
             return self._send(404, {"error": "No encontrado."})
         except Blocked as e:
             return self._send(400, {"error": self.server.app.redact(e.reason)})
@@ -214,6 +216,21 @@ class Handler(BaseHTTPRequestHandler):
                 if set(data) - {"service"}:
                     deny("blocked_allowlist", "Solicitud de prueba de Binance no válida.")
                 result = app.test_binance_account()
+            elif path == "/api/subaccounts":
+                app.save_subaccounts(data)
+                result = {"ok": True}
+            elif path == "/api/copy-trading":
+                if set(data) != {"copy_trading"}:
+                    deny("blocked_allowlist", "Solicitud de copy trading no válida.")
+                app.save_copy_trading(data["copy_trading"])
+                result = {"ok": True}
+            elif path == "/api/trading-profiles":
+                if set(data) != {"trading_profiles"}:
+                    deny("blocked_allowlist", "Solicitud de perfiles no válida.")
+                app.save_trading_profiles(data["trading_profiles"])
+                result = {"ok": True}
+            elif path == "/api/trades/compose":
+                result = app.compose_trade(data)
             elif path == "/api/telegram/detect":
                 app.detect_telegram()
                 result = {"ok": True}

@@ -1,6 +1,6 @@
 import re
 
-from .security import SERVICES, NEW_SERVICES, Blocked, deny
+from .security import SERVICES, NEW_SERVICES, Blocked, deny, policy_custom_services
 
 AGENT_RE = re.compile(r"ag_[a-f0-9]{16}")
 POLICY_KEYS = {"allowed_agents", "require_dual_approval", "approver_agents"}
@@ -89,7 +89,7 @@ def check_policy(cfg, service, state, order=None):
         return
 
     policies = cfg.get("service_policies", {})
-    validate_policies(policies, tuple(cfg.get("service_adapters", {})))
+    validate_policies(policies, policy_custom_services(cfg))
     policy = policies.get(service, {})
     proposed, confirmed = data.get("proposed_by"), data.get("confirmed_by")
     allowed = policy.get("allowed_agents", [])

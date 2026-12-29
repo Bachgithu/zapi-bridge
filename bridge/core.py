@@ -8,6 +8,7 @@ import json
 from .policy import PolicyBlocked, audit_actors, check_policy
 from .subaccounts import rate_limit_scope_for_service
 from .mirror import enrolled_subaccounts, execute_mirror_fanout
+from . import trade_router
 
 class Bridge:
     def __init__(self, cfg, source, ledger, adapters, env=None, live=False, stop_file=None, clock=time.time):
@@ -36,7 +37,20 @@ class Bridge:
             if live and isinstance(adapter, DryRunAdapter):
                 deny("blocked_kill_switch", "El modo real no admite adaptadores simulados.")
 
+    def monitor(self):
+        """Follow up managed trades (fills, auto-breakeven, cleanup). Runs even if hifas is unreachable."""
+        with self.ledger.lock():
+            if self.stop_file and os.path.exists(self.stop_file):
+                return []
+            if self.live:
+                require_live(self.env, self.live, self.stop_file)
+            return trade_router.monitor_all(self.cfg, self.ledger, self.adapters, self.clock)
+
     def sync(self, service):
+        if service in trade_router.copy_strategies(self.cfg):
+            from .copy_trade import FollowerCopyRunner
+            return FollowerCopyRunner(self.cfg, self.source, self.ledger, self.adapters, env=self.env,
+                                      live=self.live, stop_file=self.stop_file, clock=self.clock).sync_strategy(service)
         revision = request_id = None
         actors = {}
         with self.ledger.lock():
@@ -70,10 +84,16 @@ class Bridge:
 
                 resource = self.ledger.resource(service)
                 last = 0 if resource is None else resource["revision"]
-                if revision <= last:
+                managed = (ob["present"] and trade_router.is_managed(self.cfg, service, ob["record"])) \
+                    or trade_router.is_stream(self.cfg, service)
+                if revision <= last and not managed:
                     deny("blocked_replay", "La revisión ya fue sincronizada o es anterior.")
                 parsed_order = None
-                if isinstance(record, str) and record.lstrip().startswith("{"):
+                if managed:
+                    # The engine checks caps and trader scope against the real size and position side.
+                    parsed_order = {k: record[k] for k in ("symbol", "side", "leverage") if k in record} \
+                        if record and record["action"] == "open" else None
+                elif isinstance(record, str) and record.lstrip().startswith("{"):
                     try:
                         parsed_order = json.loads(record)
                     except ValueError:
@@ -88,6 +108,13 @@ class Bridge:
                         self.cfg, self.ledger, self.adapters,
                         service, state, ob, record, self.clock,
                     )
+                if managed:
+                    if not enrolled_subaccounts(self.cfg, service) and trade_router.is_stream(self.cfg, service):
+                        return self.ledger.audit("skipped_paused", service=service, revision=revision,
+                                                 request_id=request_id, reason="Ninguna subcuenta activa sigue esta estrategia.")
+                    if ob["objective"] == "deshacer":
+                        deny("blocked_risk", "Las operaciones gestionadas no se deshacen; envía un evento nuevo.")
+                    return trade_router.sync_direct(self, service, state, ob, record)
                 recovered = False
                 if ob["previous_revision"] != last:
                     if not self.ledger.only_policy_blocks(service, last, revision):
@@ -118,8 +145,7 @@ class Bridge:
                         message = self.ledger.telegram_message(service)
                         if message is not None:
                             title, _, detail = message["text"].partition("\n\n")
-                            import json
-                            ob["previous_record"] = json.dumps(
+                        ob["previous_record"] = json.dumps(
                                 {"title": title, "detail": detail, "meta": "anterior"},
                                 ensure_ascii=False, separators=(",", ":"))
                     if kind in ("binance_spot", "binance_futures", "kraken_spot", "kraken_futures"):

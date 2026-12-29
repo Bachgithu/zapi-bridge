@@ -23,10 +23,28 @@ def custom_service_name(service):
     return (isinstance(service, str) and re.fullmatch(r"servicio_[a-z0-9_]{1,31}", service) is not None
             and service not in SERVICES)
 
+def strategy_keys(cfg):
+    """Keys that carry master events for copy trading or mirroring; they need no adapter of their own."""
+    keys = []
+    ct = cfg.get("copy_trading") if isinstance(cfg, dict) else None
+    if isinstance(ct, dict) and isinstance(ct.get("strategies"), dict):
+        keys += list(ct["strategies"])
+    subs = cfg.get("subaccounts") if isinstance(cfg, dict) else None
+    for sub in (subs.values() if isinstance(subs, dict) else ()):
+        if isinstance(sub, dict) and isinstance(sub.get("mirror_strategies"), dict):
+            keys += list(sub["mirror_strategies"])
+    return tuple(k for k in dict.fromkeys(k for k in keys if isinstance(k, str))
+                 if custom_service_name(k) and k not in FIXED_ADAPTERS)
+
 def configured_services(cfg):
     adapters = cfg.get("service_adapters", {})
     extra = tuple(adapters.keys()) if isinstance(adapters, dict) else ()
+    extra += strategy_keys(cfg)
     return tuple(SERVICES) + tuple(s for s in dict.fromkeys(NEW_SERVICES + extra) if s not in SERVICES)
+
+def policy_custom_services(cfg):
+    adapters = cfg.get("service_adapters", {})
+    return tuple(dict.fromkeys((tuple(adapters) if isinstance(adapters, dict) else ()) + strategy_keys(cfg)))
 
 DEFAULT_TELEGRAM_TOKEN_ENV = "ZAPI_TELEGRAM_BOT_TOKEN"
 FORBIDDEN_TELEGRAM_TOKEN_ENV = "TELEGRAM_BOT_TOKEN"
@@ -161,6 +179,8 @@ def validate_config(cfg):
     for service in services:
         if service in SERVICES:
             continue
+        if service not in adapters and service in strategy_keys(cfg):
+            continue
         if service not in adapters:
             deny("blocked_allowlist", f"Falta configuración: service_adapters.{service}.")
         options = adapters[service]
@@ -203,11 +223,15 @@ def validate_config(cfg):
 
     if "service_policies" in cfg:
         from .policy import validate_policies
-        validate_policies(cfg["service_policies"], tuple(cfg.get("service_adapters", {})))
+        validate_policies(cfg["service_policies"], policy_custom_services(cfg))
 
     if "subaccounts" in cfg or "owner_agent_id" in cfg or "rate_limit_scope" in cfg:
         from .subaccounts import validate_subaccounts
         validate_subaccounts(cfg)
+
+    if "trading_profiles" in cfg:
+        from .trade_spec import validate_profiles
+        validate_profiles(cfg)
 
     if "copy_trading" in cfg:
         from .copy_trade import validate_copy_trading
@@ -263,8 +287,8 @@ def check_pin(cfg, place_id, data):
     for k, v in expected.items():
         if data.get(k) != v or type(data.get(k)) is not type(v):
             deny("blocked_allowlist", f"No coincide el valor fijado: {k}.")
-    if data.get("semantic_version") != "4.1.0":
-        deny("blocked_allowlist", "La versión semántica no es 4.1.0.")
+    if data.get("semantic_version") not in ("4.1.0", "5.0.0"):
+        deny("blocked_allowlist", "La versión semántica no es 4.1.0 ni 5.0.0.")
 
 URL_RE = re.compile(
     r"(?i)(?:"
@@ -359,6 +383,11 @@ def _no_duplicates(pairs):
 
 def sanitize_record(service, raw, cfg=None):
     kind = adapter_kind(cfg, service) if cfg is not None else None
+    if cfg is not None:
+        from .trade_router import sanitize
+        managed = sanitize(cfg, service, raw)
+        if managed is not None:
+            return managed
     if kind is None and service in NEW_SERVICES:
         kind = FIXED_ADAPTERS.get(service, "binance_spot")
     if kind == "rest_api":

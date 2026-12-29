@@ -9,37 +9,21 @@ Architecture:
     (max_risk_pct, max_notional_usdt, max_leverage, allowed_symbols, allowed_sides, pause/kill),
     reads their own equity, sizes and executes, and optionally reports anonymized or leader-visible
     execution status back to HEL (never keys or balances).
+  - Stop loss, partial take profits and trailing stops are placed on the follower's exchange, and
+    later leader events (move stop, modify TP, cancel entry, close) are mirrored. See trade_engine.
 """
 import hashlib
-import json
 import math
 import re
 import time
-from decimal import Decimal
 
-from .mirror import (
-    _adapter_equity,
-    _adapter_filters,
-    _adapter_position,
-    _adapter_price,
-    _dec,
-    _dec_text,
-    floor_to_step,
-    parse_master_order,
-    size_equity_pct,
-    size_proportional_close,
-    size_risk_pct,
-)
 from .policy import PolicyBlocked, approval_data, audit_actors
 from .security import Blocked, configured_services, deny, require_live, validate_outbox
-from .subaccounts import (
-    SIDES,
-    SIZING_MODES,
-    SYMBOL_RE,
-    rate_limit_scope_for_service,
-    valid_agent,
-)
+from .subaccounts import SIDES, SIZING_MODES, SYMBOL_RE, valid_agent
 from .transport import TransportError
+
+from . import trade_router as R
+from .trade_spec import GUARD_KEYS, check_guards
 
 ORG_RE = re.compile(r"org_[a-f0-9]{14}")
 REPORTING_MODES = ("none", "anonymized", "leader_visible")
@@ -57,7 +41,7 @@ STRATEGY_KEYS = {
     "allowed_symbols",
     "allowed_sides",
     "status_reporting",
-}
+} | GUARD_KEYS
 
 
 def _check_pos(v, field, maximum=None):
@@ -97,6 +81,9 @@ def validate_copy_trading(cfg):
             deny("blocked_allowlist", f"copy_trading.strategies.{strat_key} debe ser un objeto.")
         if set(scfg) - STRATEGY_KEYS:
             deny("blocked_allowlist", f"Campos no permitidos en copy_trading.strategies.{strat_key}.")
+        check_guards(scfg, strat_key)
+        if strat_key == scfg.get("target_service"):
+            deny("blocked_allowlist", f"{strat_key}: la estrategia y target_service deben ser distintos.")
         if "enabled" in scfg and type(scfg["enabled"]) is not bool:
             deny("blocked_allowlist", f"{strat_key}.enabled debe ser booleano.")
         target = scfg.get("target_service")
@@ -219,170 +206,43 @@ class FollowerCopyRunner:
                 signers = adata.get("approvals") or [
                     a for a in (adata.get("proposed_by"), adata.get("confirmed_by")) if valid_agent(a)
                 ]
-                if not leader_id or leader_id not in signers:
+                proposer = adata.get("proposed_by")
+                if not leader_id or leader_id not in signers or (proposer and proposer != leader_id):
                     raise PolicyBlocked(
                         "blocked_untrusted_leader",
                         f"untrusted_leader: La orden maestra no está firmada por el líder configurado ({leader_id}).",
                         "untrusted_leader",
                     )
-
-                master_order = parse_master_order(record)
-                symbol = master_order.get("symbol")
-                side = master_order.get("side")
-                order_type = master_order.get("type", "MARKET")
-                if not isinstance(symbol, str) or not symbol:
-                    deny("blocked_risk", "La orden maestra requiere symbol.")
-                if side not in ("BUY", "SELL"):
-                    deny("blocked_risk", "La orden maestra requiere side BUY o SELL.")
-
-                # Follower's OWN caps (independent defense in depth)
-                allowed_syms = scfg.get("allowed_symbols")
-                if allowed_syms and symbol not in allowed_syms:
-                    deny("blocked_follower_symbol_cap", f"{symbol} no está en la lista permitida del seguidor.")
-                allowed_sides = scfg.get("allowed_sides")
-                if allowed_sides and side not in allowed_sides:
-                    deny("blocked_follower_side_cap", f"Lado {side} no permitido por el seguidor.")
-
-                leverage = master_order.get("leverage")
-                max_lev = scfg.get("max_leverage")
-                if leverage is not None and max_lev is not None and int(leverage) > int(max_lev):
-                    deny("blocked_follower_leverage_cap",
-                         f"Apalancamiento del líder ({leverage}x) supera el tope del seguidor ({max_lev}x).")
-
-                adapter = self.adapters.get(target_service)
-                if adapter is None:
-                    deny("blocked_allowlist", f"No hay adaptador local para {target_service}.")
-
-                filters = _adapter_filters(adapter, symbol)
-                step_size = _dec(filters["step_size"], "step_size")
-                tick_size = _dec(filters["tick_size"], "tick_size")
-                min_notional = _dec(filters["min_notional"], "min_notional")
-                entry_price = _adapter_price(adapter, symbol, master_order)
-
-                is_close = master_order.get("close_pct") is not None
-                if is_close:
-                    close_pct = master_order["close_pct"]
-                    pos_qty = _adapter_position(adapter, symbol)
-                    qty = size_proportional_close(pos_qty, close_pct, step_size)
-                    if qty <= 0:
-                        reason = f"Sin posición abierta para cerrar {close_pct}%."
-                        self.ledger.record_mirror(strategy_service, request_id, "follower_self",
-                                                  target_service, "skipped_no_position", "0", None, reason, self.clock())
-                        report = self._emit_report(strategy_service, scfg, request_id, "skipped_no_position", reason)
-                        return self.ledger.audit("skipped_no_position", service=target_service,
-                                                 strategy=strategy_service, revision=revision,
-                                                 request_id=request_id, reason=reason, report=report, **actors)
-                    notional = qty * entry_price
-                    child_order = {
-                        "symbol": symbol,
-                        "side": side,
-                        "type": order_type,
-                        "quantity": _dec_text(qty),
-                        "reduceOnly": True,
-                    }
-                    sizing_meta = {"mode": "proportional_close", "close_pct": close_pct}
-                else:
-                    equity = _dec(_adapter_equity(adapter, symbol), "equity")
-                    sizing_mode = scfg.get("sizing_mode", "risk_pct")
-                    if sizing_mode == "risk_pct":
-                        req_risk = master_order.get("risk_pct")
-                        eff_risk = scfg.get("risk_pct") if scfg.get("risk_pct") is not None else req_risk
-                        if eff_risk is None:
-                            deny("blocked_risk", "Falta risk_pct en la orden maestra o en la configuración del seguidor.")
-                        max_risk = scfg.get("max_risk_pct")
-                        if max_risk is not None and float(eff_risk) > float(max_risk):
-                            deny("blocked_follower_risk_cap",
-                                 f"Riesgo {eff_risk}% supera el tope del seguidor ({max_risk}%).")
-                        sl = master_order.get("stop_loss")
-                        if sl is None:
-                            deny("blocked_risk", "risk_pct requiere stop_loss en la orden maestra.")
-                        sized = size_risk_pct(equity, eff_risk, entry_price, sl, step_size)
-                        sizing_meta = {
-                            "mode": "risk_pct",
-                            "risk_pct": float(eff_risk),
-                            "equity": _dec_text(equity),
-                            "risk_usdt": _dec_text(sized["risk_usdt"]),
-                        }
-                    else:
-                        req_eq = master_order.get("equity_pct")
-                        eff_eq = scfg.get("equity_pct") if scfg.get("equity_pct") is not None else req_eq
-                        if eff_eq is None:
-                            deny("blocked_risk", "Falta equity_pct en la orden maestra o en la configuración del seguidor.")
-                        max_eq = scfg.get("max_equity_pct")
-                        if max_eq is not None and float(eff_eq) > float(max_eq):
-                            deny("blocked_follower_risk_cap",
-                                 f"Porcentaje de capital {eff_eq}% supera el tope del seguidor ({max_eq}%).")
-                        eff_lev = leverage if leverage is not None else 1
-                        sized = size_equity_pct(equity, eff_eq, entry_price, eff_lev, step_size)
-                        sizing_meta = {
-                            "mode": "equity_pct",
-                            "equity_pct": float(eff_eq),
-                            "equity": _dec_text(equity),
-                            "margin_usdt": _dec_text(sized["margin_usdt"]),
-                        }
-
-                    qty = sized["quantity"]
-                    notional = sized["notional_usdt"]
-                    if qty <= 0 or notional < min_notional:
-                        reason = (
-                            f"Omitida por importe mínimo: capital {_dec_text(equity)} USDT produce "
-                            f"{_dec_text(qty)} ({_dec_text(notional)} USDT < mínimo {_dec_text(min_notional)} USDT)."
-                        )
-                        self.ledger.record_mirror(strategy_service, request_id, "follower_self",
-                                                  target_service, "skipped_below_min_notional",
-                                                  _dec_text(qty), None, reason, self.clock())
-                        report = self._emit_report(strategy_service, scfg, request_id, "skipped_below_min_notional", reason)
-                        return self.ledger.audit("skipped_below_min_notional", service=target_service,
-                                                 strategy=strategy_service, revision=revision,
-                                                 request_id=request_id, quantity=_dec_text(qty),
-                                                 notional_usdt=_dec_text(notional), reason=reason,
-                                                 report=report, **sizing_meta, **actors)
-
-                    max_notional = scfg.get("max_notional_usdt")
-                    if max_notional is not None and notional > _dec(max_notional, "max_notional_usdt"):
-                        deny("blocked_follower_notional_cap",
-                             f"Importe calculado {_dec_text(notional)} USDT supera el tope del seguidor ({max_notional} USDT).")
-
-                    child_order = {
-                        "symbol": symbol,
-                        "side": side,
-                        "type": order_type,
-                        "quantity": _dec_text(qty),
-                        "notional_usdt": _dec_text(notional),
-                    }
-                    if order_type == "LIMIT":
-                        child_order["price"] = _dec_text(floor_to_step(entry_price, tick_size))
-                        child_order["timeInForce"] = master_order.get("timeInForce", "GTC")
-                    if leverage is not None:
-                        child_order["leverage"] = int(leverage)
-                    if master_order.get("stop_loss") is not None:
-                        child_order["stop_loss"] = _dec_text(floor_to_step(_dec(master_order["stop_loss"], "stop_loss"), tick_size))
-
-                now = self.clock()
-                rl_scope, rl_min, rl_hr = rate_limit_scope_for_service(self.cfg, target_service)
-                self.ledger.check_rate(self.cfg, now, scope=rl_scope, max_per_minute=rl_min, max_per_hour=rl_hr)
-                self.ledger.record_write(now, scope=rl_scope)
-
-                child_ob = dict(ob)
-                child_ob["service"] = target_service
-                ext_id = adapter.create(json.dumps(child_order, separators=(",", ":")), child_ob)
-                ext_str = None if ext_id is None else str(ext_id)
-                self.ledger.record_mirror(strategy_service, request_id, "follower_self",
-                                          target_service, "applied", _dec_text(qty), ext_str, None, now)
-                report = self._emit_report(strategy_service, scfg, request_id, "applied")
-                return self.ledger.audit("applied", service=target_service, strategy=strategy_service,
-                                         revision=revision, request_id=request_id, action="copy_trade",
-                                         external_id=ext_str, quantity=_dec_text(qty),
-                                         notional_usdt=_dec_text(notional), report=report,
-                                         **sizing_meta, **actors)
+                R.check_gap(R.Store(self.ledger), self.ledger, strategy_service, ob)
+                try:
+                    if ob.get("objective") != "crear":
+                        deny("blocked_integrity", "Los eventos maestros deben publicarse con objective=crear.")
+                    eng = R.follower_engine(self.cfg, self.ledger, self.adapters, strategy_service, self.clock, record)
+                    out = R.run_event(eng, self.cfg, strategy_service, request_id, record, leader_id)
+                except Blocked as e:
+                    out = R.block(e)
+                R.record(self.ledger, strategy_service, request_id, "follower_self", target_service, out, self.clock())
+                report = None
+                if out["decision"] not in R.RETRY:
+                    # Only the decision code leaves this computer; reasons can mention balances.
+                    report = self._emit_report(strategy_service, scfg, request_id, out["decision"])
+                return R.log(self.ledger, out, target_service, ob, strategy=strategy_service,
+                             action="copy_" + record["action"], report=report, **actors)
 
             except (PolicyBlocked, Blocked) as e:
-                if request_id:
+                if request_id and e.decision not in R.RETRY:
                     self.ledger.record_mirror(strategy_service, request_id, "follower_self",
                                               target_service, e.decision, None, None, e.reason, self.clock())
-                    self._emit_report(strategy_service, scfg, request_id, e.decision, e.reason)
+                    self._emit_report(strategy_service, scfg, request_id, e.decision)
                 return self.ledger.audit(e.decision, service=target_service, strategy=strategy_service,
                                          revision=revision, request_id=request_id, reason=e.reason, **actors)
             except TransportError as e:
                 return self.ledger.audit("blocked_source", service=target_service, strategy=strategy_service,
                                          revision=revision, request_id=request_id, reason=str(e), **actors)
+
+    def monitor(self):
+        """Reconcile open copied trades: fills, take profits, auto-breakeven and lost stops."""
+        with self.ledger.lock():
+            if self.live:
+                require_live(self.env, self.live, self.stop_file)
+            return R.monitor_all(self.cfg, self.ledger, self.adapters, self.clock)

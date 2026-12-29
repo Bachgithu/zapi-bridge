@@ -43,7 +43,7 @@ CONFIG_KEYS = {
     "packaged", "agent_id", "organization_id", "place_id", "tool_id", "tool_version",
     "definition_hash", "allowed_agents", "allowed_organizations", "services",
     "max_writes_per_minute", "max_writes_per_hour", "watch_interval", "service_policies",
-    "owner_agent_id", "subaccounts", "rate_limit_scope", "copy_trading",
+    "owner_agent_id", "subaccounts", "rate_limit_scope", "copy_trading", "trading_profiles",
 } | {f for fields in SERVICE_FIELDS.values() for f in fields} | {"service_adapters"}
 
 SECRET_ENVS = set(SECRETS.values()) | {READER_ENV}
@@ -340,9 +340,8 @@ class App:
 
         if "service_policies" in cfg:
             from .policy import normalize_policies
-            custom = cfg.get("service_adapters", {})
-            cfg["service_policies"] = normalize_policies(
-                cfg["service_policies"], tuple(custom) if isinstance(custom, dict) else ())
+            from .security import policy_custom_services
+            cfg["service_policies"] = normalize_policies(cfg["service_policies"], policy_custom_services(cfg))
         cfg["packaged"] = True
         cfg.setdefault("tool_version", 1)
         cfg.setdefault("services", [])
@@ -366,7 +365,14 @@ class App:
         if type(cfg["tool_version"]) is not int or cfg["tool_version"] < 1:
             deny("blocked_allowlist", "tool_version no válido.")
         services = cfg["services"]
-        from .security import configured_services
+        from .security import configured_services, strategy_keys
+        if isinstance(services, list):
+            adapters_now = cfg.get("service_adapters") if isinstance(cfg.get("service_adapters"), dict) else {}
+            services = cfg["services"] = list(services)
+            services += [k for k in strategy_keys(cfg) if k not in services and k not in adapters_now]
+        if "trading_profiles" in cfg:
+            from .trade_spec import validate_profiles
+            validate_profiles(cfg)
         if (not isinstance(services, list) or any(not isinstance(s, str) or s not in configured_services(cfg) for s in services)
                 or len(set(services)) != len(services)):
             deny("blocked_allowlist", "Lista de servicios no permitida.")
@@ -572,7 +578,7 @@ class App:
                         next_cfg.pop(k, None)
                     else:
                         next_cfg[k] = payload[k]
-            self.save_config(next_cfg)
+            self._save_streams(cfg, next_cfg)
 
     def save_copy_trading(self, payload):
         if payload is not None and not isinstance(payload, dict):
@@ -584,7 +590,52 @@ class App:
                 next_cfg.pop("copy_trading", None)
             else:
                 next_cfg["copy_trading"] = payload
-            self.save_config(next_cfg)
+            self._save_streams(cfg, next_cfg)
+
+    def _save_streams(self, old, new):
+        from .security import strategy_keys
+        gone = set(strategy_keys(old)) - set(strategy_keys(new)) - set(new.get("service_adapters") or {})
+        new["services"] = [s for s in new.get("services", []) if s not in gone]
+        if isinstance(new.get("service_policies"), dict):
+            new["service_policies"] = {k: v for k, v in new["service_policies"].items() if k not in gone}
+        self.save_config(new)
+
+    def save_trading_profiles(self, payload):
+        from .trade_spec import check_profile, validate_profiles
+        if not isinstance(payload, dict):
+            deny("blocked_allowlist", "Perfiles de trading no válidos.")
+        validate_profiles({"trading_profiles": payload})
+        with self.mutex:
+            cfg = copy.deepcopy(self.load_config())
+            profiles = {k: check_profile(v, k) for k, v in payload.items()}
+            if profiles:
+                cfg["trading_profiles"] = profiles
+            else:
+                cfg.pop("trading_profiles", None)
+            return self.save_config(cfg)
+
+    def compose_trade(self, payload):
+        """Turn a form or JSON order into the compact record to publish on HEL. Places nothing."""
+        from .trade_router import compose
+        return compose(self.load_config(), payload)
+
+    def trades(self):
+        from .trade_engine import summary
+        from .trade_venues import CAPS
+        path = self.runtime / "ledger-live.sqlite3"
+        rows = []
+        if path.exists():
+            try:
+                db = sqlite3.connect(str(path), timeout=5)
+                try:
+                    rows = [summary(json.loads(r[0])) for r in
+                            db.execute("SELECT data FROM trades ORDER BY rowid DESC LIMIT 30")]
+                finally:
+                    db.close()
+            except sqlite3.Error:
+                rows = []
+        caps = {k: {a: list(b) if isinstance(b, tuple) else b for a, b in v.items()} for k, v in CAPS.items()}
+        return self.redact({"trades": rows, "capabilities": caps})
 
     def hifas_acl_export(self):
         from .subaccounts import export_hifas_acl
@@ -706,7 +757,13 @@ class App:
                     "servicio_github": "github",
                     "servicio_telegram": "telegram",
                 }
+                from .subaccounts import credential_prefix_for_service
+                from .trade_router import stream_services
                 for service in cfg["services"]:
+                    if service in stream_services(cfg):
+                        continue
+                    prefix = credential_prefix_for_service(cfg, service)
+                    pre = prefix + "_" if prefix else ""
                     name = needed.get(service)
                     if service == "servicio_webhook" and cfg.get("webhook_require_secret"):
                         name = "webhook"
@@ -717,13 +774,13 @@ class App:
                         if not env.get(options.get("secret_env_var", "REST_API_SECRET")):
                             deny("blocked_credentials", f"Falta la credencial local para {service}.")
                     if options.get("adapter") == "binance_spot":
-                        if not env.get("BINANCE_API_KEY") or not env.get("BINANCE_API_SECRET"):
+                        if not env.get(pre + "BINANCE_API_KEY") or not env.get(pre + "BINANCE_API_SECRET"):
                             deny("blocked_credentials", f"Faltan las credenciales locales para {service}.")
                         from .binance import base_url
                         base_url(env)
                     if options.get("adapter") in ("binance_futures", "kraken_spot", "kraken_futures"):
                         module = __import__("bridge." + options["adapter"], fromlist=["credentials"])
-                        module.credentials(env)
+                        module.credentials(env, prefix=prefix)
                         module.base_url(env)
                 if "BRIDGE_ENABLED" in self.process_env and self.process_env.get("BRIDGE_ENABLED") != "true":
                     deny("blocked_kill_switch", "BRIDGE_ENABLED está desactivado en el entorno del proceso.")
@@ -785,7 +842,11 @@ class App:
                     try:
                         from .rest import RestAdapter
                         from .binance import BinanceAdapter
+                        from .trade_router import stream_services
+                        streams = stream_services(cfg)
                         for service in services:
+                            if service in streams:
+                                continue
                             kind = cfg.get("service_adapters", {}).get(service, {}).get("adapter")
                             if kind == "rest_api":
                                 adapters[service] = RestAdapter(cfg, service, env=env, live=True, stop_file=stop)
@@ -799,6 +860,7 @@ class App:
                                     cfg, service, env_path=self.env_path, env=env, live=True,
                                     stop_file=stop, ledger=ledger)
                         bridge = Bridge(cfg, source, ledger, adapters, env=env, live=True, stop_file=stop)
+                        results += bridge.monitor()
                         for service in services:
                             if self.blocked_reason(True):
                                 results.append(ledger.audit("blocked_kill_switch", service=service,
@@ -840,7 +902,7 @@ class App:
                 adapters = {s: DryRunAdapter(s, cfg, ledger=ledger, env_path=self.env_path)
                             for s in cfg["services"]}
                 bridge = Bridge(cfg, source, ledger, adapters, env={}, live=False)
-                results = [bridge.sync(s) for s in cfg["services"]]
+                results = bridge.monitor() + [bridge.sync(s) for s in cfg["services"]]
                 operations = [{"service": s, **op} for s, a in adapters.items() for op in a.operations]
             finally:
                 ledger.close()

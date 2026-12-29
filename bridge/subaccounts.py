@@ -10,7 +10,7 @@ from .security import Blocked, adapter_kind, configured_services, deny
 AGENT_RE = re.compile(r"ag_[a-f0-9]{16}")
 SUBACCOUNT_ID_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
 CRED_PREFIX_RE = re.compile(r"[A-Z][A-Z0-9_]{0,31}")
-SYMBOL_RE = re.compile(r"[A-Z0-9]{2,20}")
+SYMBOL_RE = re.compile(r"[A-Z0-9][A-Z0-9_/]{1,29}")  # includes PF_XBTUSD and XBT/USD
 
 ROLES = ("reader", "trader")
 MARKETS = ("spot", "futures")
@@ -20,6 +20,7 @@ SIZING_MODES = ("risk_pct", "equity_pct")
 SUBACCOUNT_KEYS = {
     "label", "services", "credential_prefix", "approval_rule",
     "agents", "mirror_strategies", "max_writes_per_minute", "max_writes_per_hour",
+    "managed_trades", "max_risk_pct",
 }
 APPROVAL_RULE_KEYS = {"min_approvals", "require_owner", "owner_bypass"}
 AGENT_RULE_KEYS = {
@@ -28,7 +29,7 @@ AGENT_RULE_KEYS = {
 }
 MIRROR_STRATEGY_KEYS = {
     "enabled", "target_service", "sizing_mode", "risk_pct", "equity_pct",
-    "max_notional_usdt", "max_leverage", "allowed_symbols",
+    "max_notional_usdt", "max_leverage", "allowed_symbols", "max_risk_pct", "allowed_sides",
 }
 
 SPOT_ADAPTERS = {"binance_spot", "kraken_spot"}
@@ -72,6 +73,7 @@ def validate_subaccounts(cfg):
     if not isinstance(subs, dict) or len(subs) > 200:
         deny("blocked_allowlist", "subaccounts debe ser un objeto con hasta 200 subcuentas.")
 
+    from .trade_spec import GUARD_KEYS, check_guards
     known_services = set(configured_services(cfg))
     service_owner_sub = {}
     used_prefixes = {}
@@ -81,9 +83,15 @@ def validate_subaccounts(cfg):
             deny("blocked_allowlist", f"Identificador de subcuenta no válido: {sub_id!r}.")
         if not isinstance(sub, dict):
             deny("blocked_allowlist", f"subaccounts.{sub_id} debe ser un objeto.")
-        unknown = set(sub) - SUBACCOUNT_KEYS
+        unknown = set(sub) - SUBACCOUNT_KEYS - GUARD_KEYS
         if unknown:
             deny("blocked_allowlist", f"Campos no permitidos en subaccounts.{sub_id}: " + ", ".join(sorted(map(str, unknown))))
+
+        check_guards(sub, sub_id)
+        if "managed_trades" in sub and type(sub["managed_trades"]) is not bool:
+            deny("blocked_allowlist", f"subaccounts.{sub_id}.managed_trades debe ser booleano.")
+        if sub.get("max_risk_pct") is not None:
+            _check_positive_num(sub["max_risk_pct"], f"{sub_id}.max_risk_pct", maximum=25.0)
 
         label = sub.get("label", sub_id)
         if not isinstance(label, str) or not label.strip() or len(label) > 80:
@@ -176,8 +184,14 @@ def validate_subaccounts(cfg):
                 deny("blocked_allowlist", f"Estrategia maestra no válida en {sub_id}: {strat_svc!r}.")
             if not isinstance(mcfg, dict):
                 deny("blocked_allowlist", f"mirror_strategies.{strat_svc} debe ser un objeto.")
-            if set(mcfg) - MIRROR_STRATEGY_KEYS:
+            if set(mcfg) - MIRROR_STRATEGY_KEYS - GUARD_KEYS:
                 deny("blocked_allowlist", f"Campos no permitidos en mirror_strategies.{strat_svc}.")
+            check_guards(mcfg, f"{sub_id}.{strat_svc}")
+            if mcfg.get("max_risk_pct") is not None:
+                _check_positive_num(mcfg["max_risk_pct"], f"{sub_id}.{strat_svc}.max_risk_pct", maximum=25.0)
+            sides = mcfg.get("allowed_sides")
+            if sides is not None and (not isinstance(sides, list) or not sides or any(x not in SIDES for x in sides)):
+                deny("blocked_risk", f"{sub_id}.{strat_svc}.allowed_sides no válido.")
             if "enabled" in mcfg and type(mcfg["enabled"]) is not bool:
                 deny("blocked_allowlist", f"mirror_strategies.{strat_svc}.enabled debe ser booleano.")
             target = mcfg.get("target_service")

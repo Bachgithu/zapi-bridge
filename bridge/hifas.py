@@ -49,6 +49,9 @@ def load_agent_key(env=None):
             return key
     deny("blocked_credentials", "Falta HIFAS_BRIDGE_AGENT_KEY o HIFAS_BRIDGE_AGENT_KEY_FILE.")
 
+def out_v5(spec):
+    return spec.get("semantic_version") == "5.0.0"
+
 class HifasSource:
     def __init__(self, cfg, key, transport):
         self.cfg = cfg
@@ -146,6 +149,7 @@ class HifasSource:
         membership = organization.get("viewer_membership")
         if not isinstance(membership, dict) or membership.get("status") != "active":
             deny("blocked_allowlist", "El agente no es miembro activo de la organización fijada.")
+        self._has_slot = isinstance(inputs, dict) and "slot" in inputs and out_v5(spec)
         return uses_input
 
     def read(self, service):
@@ -162,6 +166,8 @@ class HifasSource:
         uses_input = self.verify()
         place = self.cfg["place_id"]
         inputs = {"mode": "outbox", "service": service}
+        if getattr(self, "_has_slot", False):
+            inputs["slot"] = service  # keep the read inside this key's own ACL
         org = self.cfg.get("organization_id")
         if org is not None and uses_input:
             inputs["org"] = org
