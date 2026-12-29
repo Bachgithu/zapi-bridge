@@ -255,6 +255,8 @@ class DryRunAdapter:
                 result_id = params["newClientOrderId"]
                 from .binance import base_url, read_env_file
                 env = read_env_file(self.env_path) if self.env_path is not None else {}
+                from .testnet import guard_env
+                env = guard_env(b, env)
                 b._put({
                     "client_order_id": result_id, "order_id": None, "symbol": params["symbol"],
                     "side": params["side"], "type": params["type"],

@@ -64,6 +64,17 @@ def main(argv=None):
     imp = sub.add_parser("import", help="Importa una configuración JSON sin credenciales.")
     imp.add_argument("file")
 
+    tn = sub.add_parser("testnet", help="Activa o revisa el modo solo-testnet.")
+    tn.add_argument("action", choices=("enable", "check"))
+    tn.add_argument("--binance-futures", choices=("testnet", "demo"))
+    tn.add_argument("--binance-spot", choices=("testnet", "demo"))
+    tn.add_argument("--kraken-futures", choices=("demo", "validate"))
+    tn.add_argument("--execute", action="store_true", help="Permite colocar órdenes con fondos ficticios en los servidores de prueba.")
+    tn.add_argument("--offline", action="store_true", help="No consulta los servidores.")
+    st = sub.add_parser("stats", help="Verifica un historial público de hifas (sin credenciales).")
+    st.add_argument("log_id", help="Identificador plog_...")
+    st.add_argument("--leader", default=None, help="Agente ag_... que debe ser el autor.")
+
     args = parser.parse_args(argv)
     if args.command is None:
         args.command = "ui"
@@ -114,6 +125,20 @@ def main(argv=None):
             app.save_config(parse_json(Path(args.file).read_text(encoding="utf-8-sig")))
             emit({"imported": True, "active": False})
             return 0
+
+        if args.command == "testnet":
+            from bridge import testnet
+            if args.action == "enable":
+                picks = {k: getattr(args, k) for k in ("binance_futures", "binance_spot", "kraken_futures") if getattr(args, k)}
+                emit(testnet.setup(app, picks, args.execute))
+                return 0
+            out = testnet.report(app, probe=not args.offline)
+            emit(out)
+            return 0 if out["ok"] else 2
+        if args.command == "stats":
+            out = app.verify_public_stats(args.log_id, args.leader)
+            emit(out)
+            return 0 if out.get("valid") else 2
 
         watching = args.command == "watch" or getattr(args, "watch", False)
         if getattr(args, "baseline", False):

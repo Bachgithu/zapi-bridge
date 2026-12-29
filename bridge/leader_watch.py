@@ -75,6 +75,10 @@ class LeaderWatcher:
             return True
         return bool(self.hub.db.execute("SELECT 1 FROM trade_legs WHERE cid=?", (str(cid),)).fetchone())
 
+    def _managed(self, sym):
+        """A signal trade of this bridge holds the symbol: its fills are never re-published as manual."""
+        return bool(self.hub.store.active(target=self.c.get("service"), symbol=sym, account="leader_self"))
+
     def feed(self, updates, stale=False):
         """stale: fills caught up after downtime. Exits apply, but no new entry is published."""
         self.stale = stale
@@ -153,7 +157,7 @@ class LeaderWatcher:
             if o.get("reduce_only") or o.get("close_all") or (self.market == "spot" and o["side"] != "BUY"):
                 return
             p = self.st["pos"][sym] = {"side": o["side"], "qty": txt(qty), "cost": txt(qty * px), "in": txt(qty),
-                                       "first": now, "last": now, "order": o["id"], "ignored": bool(o.get("own")) or getattr(self, "stale", False)}
+                                       "first": now, "last": now, "order": o["id"], "ignored": bool(o.get("own")) or getattr(self, "stale", False) or self._managed(sym)}
             return
         if o["side"] == p["side"]:
             p["qty"] = txt(D(p["qty"]) + qty)
@@ -189,7 +193,7 @@ class LeaderWatcher:
                 self._log("skipped_too_short", f"{sym}: la posición se cerró antes de publicarse.")
         if rest > 0 and self.market == "futures" and not o.get("reduce_only") and not o.get("close_all"):
             flip = {"side": o["side"], "qty": txt(rest), "cost": txt(rest * px), "in": txt(rest), "first": now,
-                    "last": now, "order": o["id"] + "f", "ignored": bool(o.get("own")) or getattr(self, "stale", False)}
+                    "last": now, "order": o["id"] + "f", "ignored": bool(o.get("own")) or getattr(self, "stale", False) or self._managed(sym)}
             if sym in self.st["pos"]:
                 p["flip"] = flip
             else:

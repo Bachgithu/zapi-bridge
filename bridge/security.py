@@ -240,6 +240,10 @@ def validate_config(cfg):
         from .copy_trade import validate_copy_trading
         validate_copy_trading(cfg)
 
+    if "testnet" in cfg:
+        from .testnet import validate_testnet
+        validate_testnet(cfg)
+
     if "leader" in cfg:
         from .leader import validate_leader
         validate_leader(cfg)

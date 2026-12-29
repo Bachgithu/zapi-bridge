@@ -13,6 +13,7 @@ from urllib.parse import urlencode
 
 from .exchanges import USER_AGENT, balance_number, http_request, next_nonce, proxy_map, read_env_file, scrub
 from .security import Blocked, deny, require_live
+from .testnet import guard_env
 from .trade_spec import D0, txt
 from .transport import TransportError
 
@@ -434,7 +435,7 @@ class BinanceFuturesVenue(_Binance):
         super().__init__(adapter, **kw)
 
     def _env(self):
-        return read_env_file(self.a.env_path)
+        return guard_env(self.a, read_env_file(self.a.env_path))
 
     def _creds(self, env):
         return self.mod.credentials(env, prefix=self.a._prefix())
@@ -535,7 +536,7 @@ class BinanceSpotVenue(_Binance):
         super().__init__(adapter, **kw)
 
     def _env(self):
-        return self.mod.read_env_file(self.a.env_path)
+        return guard_env(self.a, self.mod.read_env_file(self.a.env_path))
 
     def _creds(self, env):
         return self.a._credentials()[1:]
@@ -634,7 +635,7 @@ def oco_state(t, s):
 
 class _Kraken(Venue):
     def _env(self):
-        return read_env_file(self.a.env_path)
+        return guard_env(self.a, read_env_file(self.a.env_path))
 
     def _base(self, env):
         return self.mod.base_url(env)

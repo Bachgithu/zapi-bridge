@@ -12,6 +12,7 @@ from .exchanges import (USER_AGENT, OrderStore, balance_number, balance_text, ch
                         decimal_text, decode_b64_secret, http_request, next_nonce, number, parse_record,
                         proxy_map, read_env_file, scrub, scrub_result, valid_credential)
 from .security import Blocked, deny, require_live
+from .testnet import guard_env
 from .transport import TransportError
 
 KIND = "kraken_futures"
@@ -187,7 +188,7 @@ class KrakenFuturesAdapter:
 
     def _env(self):
         from .subaccounts import credential_prefix_for_service
-        env = read_env_file(self.env_path)
+        env = guard_env(self, read_env_file(self.env_path))
         credentials(env, prefix=credential_prefix_for_service(self.cfg, self.service))
         base_url(env)
         return env
@@ -196,7 +197,7 @@ class KrakenFuturesAdapter:
         if (method, path) not in ENDPOINTS:
             deny("blocked_allowlist", "Endpoint de Kraken Futures no permitido.")
         from .subaccounts import credential_prefix_for_service
-        env = read_env_file(self.env_path)
+        env = guard_env(self, read_env_file(self.env_path))
         key, secret = credentials(env, prefix=credential_prefix_for_service(self.cfg, self.service))
         nonce = next_nonce(self.clock)
         post_data = urlencode(params)
@@ -277,7 +278,7 @@ class KrakenFuturesAdapter:
     def _check_cancel_environment(self, stored):
         if self._config().get("test_mode", True) != stored["test_mode"]:
             deny("blocked_risk", "La orden se creó en otro modo de Kraken Futures; restaura ese modo para cancelarla.")
-        if base_url(read_env_file(self.env_path)) != stored["base_url"]:
+        if base_url(guard_env(self, read_env_file(self.env_path))) != stored["base_url"]:
             deny("blocked_risk", "La orden pertenece a otro servidor de Kraken Futures; no se cancela.")
 
     def create(self, record, ob):
@@ -358,7 +359,7 @@ class KrakenFuturesAdapter:
 
     def preview(self, action, external_id, ob):
         c = self._config()
-        base = base_url(read_env_file(self.env_path))
+        base = base_url(guard_env(self, read_env_file(self.env_path)))
         test = c.get("test_mode", True)
         if action == "crear":
             params, notional, leverage = self._order(ob)

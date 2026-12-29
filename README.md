@@ -222,7 +222,9 @@ The bridge waits `watch_interval` after finishing each cycle, so processing time
 
 ## Leader automation and copy controls
 
-- A leader bridge can auto-copy manual trades from Binance or Kraken and accept TradingView alerts or signed signals from your own app. Daily loss and trade limits are set by the leader.
+- A leader bridge can auto-copy manual trades from Binance or Kraken and accept TradingView alerts or signed signals from your own app. Signals also execute on the leader's own account by default. Daily loss and trade limits are set by the leader.
+- The signed track record can be published to a public append-only log on hifas.
+- `"testnet": true` locks the bridge to test servers. See [docs/TESTNET_GUIDE.es.md](docs/TESTNET_GUIDE.es.md) (español) and [docs/TESTNET_GUIDE.md](docs/TESTNET_GUIDE.md).
 - Followers can mirror the leader's size, skip entries when slippage exceeds 0.5% (configurable), and stop or resume copying at any time.
 - Exchange accounts have their own **Exchanges** tab.
 

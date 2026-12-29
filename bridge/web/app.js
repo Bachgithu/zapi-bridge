@@ -342,7 +342,7 @@ const EXCHANGES = {
   test:["Probar conexión / leer cuenta Binance Futuros","Test Binance Futures connection / read account"],
   endpoint:"/api/binance-futures/test-account", name:["Binance Futuros","Binance Futures"],
   testLabel:["MODO PRUEBA (/fapi/v1/order/test)","TEST MODE (/fapi/v1/order/test)"],
-  demo:b => b.startsWith("https://testnet.binancefuture.com"),
+  demo:b => b.startsWith("https://testnet.binancefuture.com") || b.startsWith("https://demo-fapi.binance.com"),
   secrets:[["binance_key","Binance API Key"],["binance_secret","Binance API Secret"],["binance_futures_key","Binance Futures API Key"],["binance_futures_secret","Binance Futures API Secret"],["binance_proxy",null]],
   hint:["Se recomienda doble aprobación. MARKET requiere quantity; si no indicas notional_usdt, el importe se verifica con el precio de marca. Las claves de Futuros son opcionales: si faltan, se usan BINANCE_API_KEY y BINANCE_API_SECRET.",
         "Dual approval is recommended. MARKET requires quantity; if notional_usdt is omitted, the notional is checked with the mark price. Futures keys are optional: if missing, BINANCE_API_KEY and BINANCE_API_SECRET are used."]},
@@ -1282,6 +1282,8 @@ function trGuards(c) {
  if (a.sub) defs.unshift(["managed_trades",L("Gestionar todas las órdenes","Manage every order"),"bool"]);
  else defs.push(["sizing_mode",L("Cálculo del tamaño","Position sizing"),[["mirror_leader",L("Copiar el tamaño del líder","Mirror the leader's size")],["risk_pct",L("Riesgo %","Risk %")],["equity_pct",L("Capital %","Equity %")]]],
    ["max_leverage",L("Apalancamiento máximo","Max leverage"),"int","5"], ["max_notional_usdt",L("Importe máximo (USDT)","Max notional (USDT)"),"num","5000"]);
+ if (a.copy) defs.push(["public_stats_log",L("Registro público del líder","Leader's public log"),"text","plog_…"],
+   ["public_confirm",L("Confirmar públicamente mis ejecuciones","Publicly confirm my fills"),"bool"]);
  const save = cfgNew => a.copy ? api("/api/copy-trading", {copy_trading:cfgNew.copy_trading}) : api("/api/subaccounts", {subaccounts:cfgNew.subaccounts});
  const f = trForm("tr-g", defs, a.v, L("Por defecto","Default"));
  return trPanel(title, desc, selL, f.box,
@@ -1407,7 +1409,7 @@ async function ccAct(row, action, mode) {
 async function ccLead(strategy, action, channel) {
  const r = await api("/api/leader/control", channel ? {strategy, action, channel} : {strategy, action});
  if (r.key) ccSecret = {strategy, text:r.key};
- if (r.bundle) ccSecret = {strategy, text:JSON.stringify({stats:r.stats, bundle:r.bundle}, null, 2)};
+ if (r.bundle) ccSecret = {strategy, text:JSON.stringify({public_log:r.public_log || undefined, stats:r.stats, bundle:r.bundle}, null, 2)};
  ccSig = ""; await ccLoad();
 }
 function ccRow(row) {
@@ -1434,10 +1436,12 @@ function ccLeadRow(s, r) {
    L("hoy: ","today: ")+r.trades_today+L(" op. · "," trades · ")+r.pnl_today_pct+"%"];
  if (r.watch && r.transport) info.push(names[r.transport] || r.transport);
  if (r.queued) info.push(L("en cola: ","queued: ")+r.queued);
+ if (r.signals.length) info.push(r.execute_on_leader ? L("señales también en tu cuenta","signals also on your account") : L("señales solo para seguidores","signals for followers only"));
+ if (r.public_log) info.push(r.public_log);
  const btns = [r.halted ? (r.halted.reason === "manual" ? trButton("ld-resume-"+s, L("Reanudar","Resume"), () => ccLead(s,"resume"), "primary") : null)
    : trButton("ld-halt-"+s, L("Pausar hasta mañana","Halt until tomorrow"), () => ccLead(s,"halt"), "cc-danger")].filter(Boolean);
  for (const ch of r.signals) btns.push(trButton("ld-key-"+ch+"-"+s, (r.keys_set.includes(ch) ? L("Cambiar clave ","Rotate key ") : L("Crear clave ","Create key "))+(ch === "api" ? "API" : "TradingView"), () => ccLead(s,"rotate_key",ch)));
- if ((((state.config.leader || {}).strategies || {})[s] || {}).stats_key) btns.push(trButton("ld-stats-"+s, L("Ver historial firmado","Show signed history"), () => ccLead(s,"stats")));
+ if (r.stats) btns.push(trButton("ld-stats-"+s, L("Ver historial firmado","Show signed history"), () => ccLead(s,"stats")));
  const kids = [el("div", {}, [el("b", {text:L("Líder · ","Leader · ")+s}), el("p", {class:"hint", text:info.join(" · ")})]), el("div", {class:"tr-actions"}, btns)];
  if (ccSecret && ccSecret.strategy === s) kids.push(el("pre", {id:"ld-out", class:"cc-out", text:ccSecret.text}),
    trButton("ld-hide", L("Ocultar","Hide"), async () => { ccSecret = null; ccRender(); }, "link"));
@@ -1459,6 +1463,8 @@ function ccLeader(c) {
  const v = trClone(all[key] || {});
  const chans = v.signals || [];
  v.api = chans.includes("api"); v.tradingview = chans.includes("tradingview");
+ const pubId = typeof v.public_stats === "string" ? v.public_stats : null;
+ if (pubId) v.public_stats = true;
  const [keyL,keyC] = trField("ld-key", L("Estrategia (servicio_…)","Strategy (servicio_…)"), key, null, "servicio_mi_estrategia");
  keyC.addEventListener("change", () => { const k = keyC.value.trim(); if (k !== key && all[k]) { trDraft.lkey = k; trRender(); } });
  const picks = el("div", {class:"tr-pick"}, Object.keys(all).map(k => trButton("ld-pick-"+k, k, async () => { trDraft.lkey=k; trRender(); }, k===key ? "primary" : "secondary")));
@@ -1467,11 +1473,14 @@ function ccLeader(c) {
   ["watch",L("Copiar mis operaciones manuales","Auto-copy my manual trades"),"bool"],
   ["tradingview",L("Recibir alertas de TradingView","Accept TradingView alerts"),"bool"],
   ["api",L("Recibir señales de mi app (API local)","Accept signals from my app (local API)"),"bool"],
+  ["execute_on_leader",L("Ejecutar señales en mi cuenta (por defecto: sí)","Execute signals on my account (default: yes)"),"bool"],
+  ["publish_without_stop",L("Publicar operaciones sin stop loss (por defecto: no)","Publish trades without stop loss (default: no)"),"bool"],
   ["daily_max_loss_pct",L("Pérdida diaria máxima (%)","Daily max loss (%)"),"num","3"],
   ["daily_max_trades",L("Máx. operaciones por día","Max trades per day"),"int","5"],
   ["day_utc_offset_min",L("Zona del día (min respecto a UTC)","Day timezone (minutes from UTC)"),"int","-300"],
   ["group_window_s",L("Espera para detectar SL/TP (s)","Wait for SL/TP (s)"),"int","10"],
   ["default_risk_pct",L("Riesgo por defecto en señales (%)","Default risk for signals (%)"),"num","1"],
+  ["public_stats",L("Publicar historial público y permanente","Publish a public, permanent record"),"bool"],
   ["stats_key",L("Clave HEL de estadísticas","HEL stats key"),"text","servicio_stats"]];
  const f = trForm("ld", defs, v, L("Por defecto","Default"));
  const save = next => api("/api/leader", {leader:Object.keys(next.strategies).length ? next : null});
@@ -1485,6 +1494,7 @@ function ccLeader(c) {
    trButton("ld-save", L("Guardar estrategia","Save strategy"), async () => {
      const k = keyC.value.trim(), got = f.read(), o = trClone(all[k] || {}), next = trClone(lead);
      for (const [d] of defs) { if (got[d] === undefined) delete o[d]; else o[d] = got[d]; }
+     if (pubId && o.public_stats) o.public_stats = pubId;
      o.signals = ["api","tradingview"].filter(x => o[x]); delete o.api; delete o.tradingview;
      if (o.signals.includes("tradingview") && !next.tradingview_port) next.tradingview_port = 8789;
      next.strategies = {...(next.strategies || {}), [k]:o};

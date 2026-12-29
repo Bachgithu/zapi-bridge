@@ -11,6 +11,7 @@ from .exchanges import (USER_AGENT, OrderStore, balance_number, balance_text, ch
                         decimal_text, http_request, number, parse_record, proxy_map, read_env_file,
                         scrub, scrub_result, valid_credential)
 from .security import Blocked, deny, require_live
+from .testnet import guard_env
 from .transport import TransportError
 
 KIND = "binance_futures"
@@ -204,13 +205,13 @@ class BinanceFuturesAdapter:
         return credential_prefix_for_service(self.cfg, self.service)
 
     def _env(self):
-        env = read_env_file(self.env_path)
+        env = guard_env(self, read_env_file(self.env_path))
         credentials(env, prefix=self._prefix())
         base_url(env)
         return env
 
     def _signed(self, method, path, params, allowed=True):
-        env = read_env_file(self.env_path)
+        env = guard_env(self, read_env_file(self.env_path))
         key, secret = credentials(env, prefix=self._prefix())
         base = base_url(env)
         signed = dict(params)
@@ -248,7 +249,7 @@ class BinanceFuturesAdapter:
         return self._signed(method, path, params)
 
     def _mark_price(self, symbol):
-        env = read_env_file(self.env_path)
+        env = guard_env(self, read_env_file(self.env_path))
         url = base_url(env) + "/fapi/v1/premiumIndex?" + urlencode({"symbol": symbol})
         status, result, _ = http_request("GET", url, {"Accept": "application/json", "User-Agent": USER_AGENT},
                                          None, proxy_map(env))
@@ -322,7 +323,7 @@ class BinanceFuturesAdapter:
     def _check_cancel_environment(self, stored):
         if self._config().get("test_mode", True) != stored["test_mode"]:
             deny("blocked_risk", "La orden se creó en otro modo de Binance Futuros; restaura ese modo para cancelarla.")
-        if base_url(read_env_file(self.env_path)) != stored["base_url"]:
+        if base_url(guard_env(self, read_env_file(self.env_path))) != stored["base_url"]:
             deny("blocked_risk", "La orden pertenece a otro servidor de Binance Futuros; no se cancela.")
 
     def create(self, record, ob):
@@ -414,7 +415,7 @@ class BinanceFuturesAdapter:
 
     def preview(self, action, external_id, ob):
         c = self._config()
-        env = read_env_file(self.env_path)
+        env = guard_env(self, read_env_file(self.env_path))
         base = base_url(env)
         test = c.get("test_mode", True)
         if action == "crear":

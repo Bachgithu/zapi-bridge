@@ -12,6 +12,7 @@ from urllib.parse import urlencode, urlsplit
 
 from .rest import loopback, parse_url, strict_json
 from .security import Blocked, deny, require_live
+from .testnet import guard_env
 from .transport import NoRedirect, TransportError
 
 DEFAULT_BASE_URL = "https://testnet.binance.vision"
@@ -271,7 +272,7 @@ class BinanceAdapter:
 
     def _credentials(self):
         from .subaccounts import credential_prefix_for_service
-        env = read_env_file(self.env_path)
+        env = guard_env(self, read_env_file(self.env_path))
         prefix = credential_prefix_for_service(self.cfg, self.service)
         if prefix:
             k_name, s_name = f"{prefix}_BINANCE_API_KEY", f"{prefix}_BINANCE_API_SECRET"
@@ -394,7 +395,7 @@ class BinanceAdapter:
             if self._get(params["newClientOrderId"]) is not None:
                 deny("blocked_replay", "Esta orden de Binance ya fue enviada; no se repite.")
             self._credentials()
-            base_url(read_env_file(self.env_path))
+            base_url(guard_env(self, read_env_file(self.env_path)))
         elif action == "eliminar":
             stored = self._cancel_target(external_id, ob)
             if not stored["test_mode"] and stored["type"] == "LIMIT":
@@ -407,7 +408,7 @@ class BinanceAdapter:
         c = self._config()
         if c.get("test_mode", True) != stored["test_mode"]:
             deny("blocked_risk", "La orden se creó en otro modo de Binance; restaura ese modo para cancelarla.")
-        if base_url(read_env_file(self.env_path)) != stored["base_url"]:
+        if base_url(guard_env(self, read_env_file(self.env_path))) != stored["base_url"]:
             deny("blocked_risk", "La orden pertenece a otro servidor de Binance; no se cancela.")
 
     def create(self, record, ob):
@@ -492,7 +493,7 @@ class BinanceAdapter:
 
     def preview(self, action, external_id, ob):
         c = self._config()
-        env = read_env_file(self.env_path) if self.env_path is not None else {}
+        env = guard_env(self, read_env_file(self.env_path)) if self.env_path is not None else {}
         base = base_url(env)
         test = c.get("test_mode", True)
         if action == "crear":

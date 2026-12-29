@@ -11,10 +11,12 @@ import threading
 import time
 from decimal import Decimal, ROUND_DOWN
 
+from . import public_stats as PS
 from . import trade_spec as T
 from .copy_trade import DEFAULT_HISTORY, check_history, check_side_key
 from .security import FIXED_ADAPTERS, Blocked, adapter_kind, custom_service_name, deny
 from .stats import Chain, calc_raw, encode_head, outcome, production, q, read_key, write_key
+from .leader_exec import LocalExec
 from .trade_engine import Store
 from .trade_router import compose, copy_strategies, history_key
 from .trade_spec import D0, txt
@@ -25,7 +27,8 @@ TOP_KEYS = {"strategies", "signal_port", "tradingview_port"}
 KEYS = {"enabled", "service", "watch", "signals", "symbols", "symbol_map", "group_window_s", "settle_window_s",
         "publish_without_stop", "watch_transport", "poll_interval_s", "entry_ttl_s", "daily_max_loss_pct",
         "daily_max_trades", "day_utc_offset_min", "history_slots", "min_gap_s", "stats_key", "equity_override",
-        "max_signals_per_minute", "include_equity_pct", "default_risk_pct"}
+        "max_signals_per_minute", "include_equity_pct", "default_risk_pct", "execute_on_leader",
+        "max_entry_deviation_pct", "public_stats", "public_stats_scope"}
 CHANNELS = ("tradingview", "api")
 DEFAULT_PORT = 8788
 MAX_QUEUE = 50
@@ -53,6 +56,26 @@ def leader_strategies(cfg):
     return s if isinstance(s, dict) else {}
 
 
+def _mirrors_itself(cfg, name, svc):
+    return any(((sub.get("mirror_strategies") or {}).get(name) or {}).get("target_service") == svc
+               for sub in (cfg.get("subaccounts") or {}).values() if isinstance(sub, dict))
+
+
+def executes_locally(cfg, name):
+    """Signals also trade on the leader's own account unless turned off. Needs an account to trade on."""
+    c = leader_strategies(cfg).get(name) or {}
+    svc = c.get("service")
+    if not svc:
+        return False
+    if "execute_on_leader" in c:
+        return c["execute_on_leader"] is True
+    return not _mirrors_itself(cfg, name, svc)
+
+
+def keeps_stats(c):
+    return bool(c.get("stats_key") or c.get("public_stats"))
+
+
 def validate_leader(cfg):
     lead = cfg.get("leader")
     if lead is None:
@@ -75,7 +98,7 @@ def validate_leader(cfg):
             _no(f"{w}: no puedes liderar y copiar la misma estrategia.")
         if not isinstance(c, dict) or set(c) - KEYS:
             _no(f"{w}: campos no permitidos.")
-        for k in ("enabled", "watch", "publish_without_stop", "include_equity_pct"):
+        for k in ("enabled", "watch", "publish_without_stop", "include_equity_pct", "execute_on_leader"):
             if k in c and type(c[k]) is not bool:
                 _no(f"{w}.{k} debe ser booleano.")
         svc = c.get("service")
@@ -90,6 +113,20 @@ def validate_leader(cfg):
             for sub in (cfg.get("subaccounts") or {}).values():
                 if ((sub.get("mirror_strategies") or {}).get(name) or {}).get("target_service") == svc:
                     _no(f"{w}: la cuenta vigilada no puede espejar su propia estrategia.")
+        if c.get("execute_on_leader"):
+            if not svc:
+                _no(f"{w}: execute_on_leader requiere service.")
+            if _mirrors_itself(cfg, name, svc):
+                _no(f"{w}: {svc} ya espeja esta estrategia; desactiva execute_on_leader o ese espejo.")
+        _num(c, "max_entry_deviation_pct", 20, w)
+        ps = c.get("public_stats", False)
+        if type(ps) is not bool:
+            PS.check_log_id(ps, f"{w}.public_stats")
+            if ps in side_keys:
+                _no(f"{w}.public_stats: cada estrategia necesita su propio registro público.")
+            side_keys.add(ps)
+        if c.get("public_stats_scope", "org") not in ("org", "agent"):
+            _no(f"{w}.public_stats_scope: org o agent.")
         ch = c.get("signals", [])
         if not isinstance(ch, list) or any(x not in CHANNELS for x in ch):
             _no(f"{w}.signals: usa tradingview y/o api.")
@@ -170,6 +207,7 @@ class LeaderHub:
         CREATE TABLE IF NOT EXISTS leader_days(strategy TEXT, day INTEGER, trades INTEGER, pnl TEXT,
             PRIMARY KEY(strategy, day));
         """)
+        self.local = LocalExec(self, LOCK)
 
     # ---------------------------------------------------------- helpers
     def conf(self, s):
@@ -247,7 +285,7 @@ class LeaderHub:
         self._meta("halt:" + s, {"until": until, "reason": why})
         # Entries still waiting in the queue must not go out after the limit was hit.
         for row in self.db.execute("SELECT id, req, record FROM leader_queue WHERE strategy=? AND status='queued'", (s,)).fetchall():
-            if T.parse(row[2])["action"] == "open":
+            if T.parse(row[2])["action"] == "open" and not self.local.started(s, row[1]):
                 self._mark(row[0], "dropped")
                 self._drop_trade(s, row[1])
         self._enqueue(s, self.new_id(s), T.encode({"action": "halt", "until": until, "halt_reason": why}))
@@ -335,11 +373,17 @@ class LeaderHub:
                 deny("blocked_symbol_not_allowed", f"{sym} no está permitido en esta estrategia.")
             ev["symbol"] = (c.get("symbol_map") or {}).get(sym, sym)
         now = self.clock()
+        local_qty = None
         if action == "open":
+            local = origin in CHANNELS and executes_locally(self.cfg, s)
+            if local and ev.get("quantity") is not None:
+                local_qty = txt(D(T.num(ev["quantity"], "quantity")))
             h = self.check_limits(s)
             if h:
                 deny("blocked_leader_halted", f"Estrategia detenida ({h['reason']}); no se publican entradas nuevas.")
             ev = self._prepare_open(s, c, ev, origin, now)
+            if local and "stop_loss" not in ev and not c.get("publish_without_stop"):
+                deny("blocked_stop_loss_required", "La señal no trae stop loss; no se ejecuta ni se publica (publish_without_stop).")
             if self.active(s, ev["symbol"]):
                 deny("blocked_trade_active", f"Ya hay una operación abierta en {ev['symbol']}.")
             t = None
@@ -352,9 +396,12 @@ class LeaderHub:
                 deny("skipped_no_position", "No hay una operación publicada activa para ese evento.")
             ev["ref"] = t["id"]
             ev.pop("symbol", None)
+            local = bool(t.get("local")) and origin in CHANNELS
             if action == "modify_entry" and self.check_limits(s):
                 deny("blocked_leader_halted", "Estrategia detenida; no se modifican entradas.")
         record = self._fit(ev)
+        if local:  # registered before the event is visible to the publisher
+            self.local.queue(s, req, req if action == "open" else t["id"], c["service"] if action == "open" else t["target"])
         self._enqueue(s, req, record)
         if action == "open":
             t = {"id": req, "symbol": ev["symbol"], "side": ev["side"], "status": "open", "origin": origin,
@@ -368,26 +415,38 @@ class LeaderHub:
                 t["exposure"] = txt((D(t["risk_pct"]) / (abs(D(t["entry"]) - D(t["sl0"])) / D(t["entry"]) * 100)).quantize(Decimal("0.000001")))
             elif t.get("equity_pct"):
                 t["exposure"] = txt(D(t["equity_pct"]) * t["leverage"] / 100)
+            if local:
+                t.update(local=True, target=c["service"])
+                if local_qty:
+                    t["qty"] = local_qty
             self._save(s, t)
             self._bump(s, trades=1)
-            self._chain_open(s, t)
+            if not local:
+                self._chain_open(s, t)
             # The entry that reaches the trade limit is published; the halt follows it.
             if self._limit_hit(s) == "daily_trades":
                 until = self.day(s)[1]
                 self._meta("halt:" + s, {"until": until, "reason": "daily_trades"})
                 self._enqueue(s, self.new_id(s), T.encode({"action": "halt", "until": until, "halt_reason": "daily_trades"}))
                 self._log("leader_halted", s, reason="Máximo diario de operaciones alcanzado.")
+        elif action == "close" and t.get("local"):
+            t["left"] = txt(D(t["left"]) * (100 - D(ev["close_pct"])) / 100)
+            if D(ev["close_pct"]) >= 100:
+                t["status"], t["ended"] = "closed", True
+            self._save(s, t)
         elif action == "close":
             self._apply_close(s, t, ev, facts)
         elif action == "cancel_entry":
             t["status"] = "cancelled"
+            if t.get("local"):
+                t["ended"] = True
             self._save(s, t)
         elif action == "modify_entry":
             t["entry"] = ev["price"]
             if ev.get("stop_loss"):
                 t["sl0"] = ev["stop_loss"]
             self._save(s, t)
-        return {"request_id": req, "record": record, "event": T.parse(record)}
+        return {"request_id": req, "record": record, "event": T.parse(record), "execute_on_leader": local}
 
     def _prepare_open(self, s, c, ev, origin, now):
         ev.setdefault("expires_at", int(now) + c.get("entry_ttl_s", T.DEFAULT_ENTRY_TTL))
@@ -453,14 +512,15 @@ class LeaderHub:
         return Chain(self.ledger, s, self.cfg["agent_id"])
 
     def _chain_open(self, s, t):
-        if not self.conf(s).get("stats_key") or not t.get("entry"):
+        if not keeps_stats(self.conf(s)) or not t.get("entry"):
             return
         self.chain(s).append("open", t["id"], t["opened"], symbol=t["symbol"], side=t["side"], entry=t["entry"],
-                             stop_loss=t.get("sl0"), source=t["source"], exposure=t.get("exposure"))
+                             stop_loss=t.get("sl0"), source=t["source"], exposure=t.get("exposure"),
+                             signaled_at=t.get("signaled_at"))
         self._meta("stats_dirty:" + s, True)
 
     def _chain_close(self, s, t):
-        if not self.conf(s).get("stats_key"):
+        if not keeps_stats(self.conf(s)):
             return
         ch = self.chain(s)
         o = next((e for e in ch.entries() if e["kind"] == "open" and e["trade_id"] == t["id"]), None)
@@ -473,7 +533,32 @@ class LeaderHub:
                   stop_loss=o.get("stop_loss"), source=o["source"], exit=t["exit"], **res)
         self._meta("stats_dirty:" + s, True)
 
+    def _publish_public(self, s):
+        c = self.conf(s)
+        if not c.get("public_stats") or self.source is None:
+            return
+        n = self.db.execute("SELECT COUNT(*) FROM sqlite_master WHERE name='stats_chain'").fetchone()[0] and \
+            self.db.execute("SELECT COUNT(*) FROM stats_chain WHERE strategy=?", (s,)).fetchone()[0]
+        mark = [c["public_stats"], n]
+        if not n or self._meta("plog_ok:" + s) == mark:
+            return
+        now, retry = self.clock(), self._meta("plog_retry:" + s) or 0
+        if now < retry <= now + PS.RETRY_S:
+            return
+        try:
+            ch = self.chain(s)
+            PS.publish(self.cfg, c, self.ledger, self.source, ch, now)
+            log_id = PS.log_id_for(self.store, s, c)
+            if self.store.meta(f"plog_head:{log_id}:{s}") == str(n):
+                self._meta("plog_ok:" + s, mark)
+            self._meta(f"err:plog:{s}", None)
+        except (Blocked, TransportError, KeyError, TypeError, ValueError, AttributeError) as e:
+            self._meta("plog_retry:" + s, now + PS.RETRY_S)
+            msg = str(e) if isinstance(e, (Blocked, TransportError)) else "respuesta inesperada"
+            self._once(s, "plog", f"No se pudieron publicar las estadísticas públicas: {msg}")
+
     def _anchor(self, s):
+        self._publish_public(s)
         key = self.conf(s).get("stats_key")
         if not key or not self._meta("stats_dirty:" + s):
             return
@@ -496,13 +581,20 @@ class LeaderHub:
         for s, c in leader_strategies(self.cfg).items():
             if only and s != only:
                 continue
+            out += self.local.run(s, c)
             rows = self.db.execute("SELECT id, req, record, revision FROM leader_queue WHERE strategy=? AND status='queued' ORDER BY id", (s,)).fetchall()
             for i, req, record, tried in rows:
                 now = self.clock()
                 ev = T.parse(record)
+                if self.local.pending(s, req):
+                    break
                 if ev["action"] == "open" and now > ev.get("expires_at", now):
                     self._mark(i, "expired")
-                    self._drop_trade(s, req)
+                    if self.local.started(s, req):
+                        # Followers never saw it; the leader's position stays managed locally.
+                        self.local._merge(s, req, ended=True)
+                    else:
+                        self._drop_trade(s, req)
                     out.append(self._log("blocked_expired", s, req, "La entrada expiró antes de publicarse."))
                     continue
                 if ev.get("ref") and (self.trade(s, ev["ref"]) or {}).get("status") == "dropped":
@@ -550,6 +642,8 @@ class LeaderHub:
             n, pnl = self.today(s)
             out[s] = {"enabled": c.get("enabled", True), "watch": bool(c.get("watch")), "signals": c.get("signals", []),
                       "trades_today": n, "pnl_today_pct": q(pnl, "0.01"), "halted": self.halted(s),
+                      "execute_on_leader": executes_locally(self.cfg, s), "stats": keeps_stats(c),
+                      "public_log": PS.log_id_for(self.store, s, c),
                       "queued": self.db.execute("SELECT COUNT(*) FROM leader_queue WHERE strategy=? AND status='queued'", (s,)).fetchone()[0],
                       "open": [r[0] for r in self.db.execute("SELECT symbol FROM leader_trades WHERE strategy=? AND status='open'", (s,))]}
         return out

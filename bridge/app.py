@@ -43,7 +43,7 @@ CONFIG_KEYS = {
     "packaged", "agent_id", "organization_id", "place_id", "tool_id", "tool_version",
     "definition_hash", "allowed_agents", "allowed_organizations", "services",
     "max_writes_per_minute", "max_writes_per_hour", "watch_interval", "service_policies",
-    "owner_agent_id", "subaccounts", "rate_limit_scope", "copy_trading", "trading_profiles", "leader",
+    "owner_agent_id", "subaccounts", "rate_limit_scope", "copy_trading", "trading_profiles", "leader", "testnet",
 } | {f for fields in SERVICE_FIELDS.values() for f in fields} | {"service_adapters"}
 
 SECRET_ENVS = set(SECRETS.values()) | {READER_ENV}
@@ -712,7 +712,7 @@ class App:
             self._save_streams(cfg, new)
 
     def leader_control(self, data):
-        from .leader import LOCK, leader_strategies
+        from .leader import LOCK, keeps_stats, leader_strategies
         from .leader_runtime import open_hub
         from .signals import rotate_key
         from .stats import summarize
@@ -732,10 +732,12 @@ class App:
             elif action == "resume":
                 hub.resume(s)
             elif action == "stats":
-                if not c.get("stats_key"):
-                    deny("blocked_allowlist", "Configura stats_key para llevar estadísticas.")
+                if not keeps_stats(c):
+                    deny("blocked_allowlist", "Configura public_stats o stats_key para llevar estadísticas.")
+                from .public_stats import log_id_for
                 b = hub.chain(s).bundle()
-                return {"ok": True, "bundle": b, "stats": summarize(b["entries"])}
+                return {"ok": True, "bundle": b, "stats": summarize(b["entries"]),
+                        "public_log": log_id_for(hub.store, s, c)}
             else:
                 deny("blocked_allowlist", "Acción no válida.")
         if self.leader_rt:
@@ -747,6 +749,8 @@ class App:
         from . import stats as S
         from .copy_trade import check_side_key
         from .trade_router import copy_strategies
+        if "public_log" in data:
+            return self.verify_public_stats(data["public_log"], data.get("leader"))
         cfg = self.executable(self.load_config())
         b, keys = data.get("bundle"), data.get("attest_keys") or []
         if not isinstance(b, dict) or not isinstance(keys, list) or len(keys) > 30:
@@ -771,6 +775,31 @@ class App:
             finally:
                 ledger.close()
         return S.verify_bundle(b, heads, att, seen)
+
+    def verify_public_stats(self, log_id, leader=None):
+        """Works without any hifas credential: the log is public."""
+        from . import public_stats as PS
+        from . import stats as S
+        from .subaccounts import valid_agent
+        from .trade_router import copy_strategies
+        from .transport import TransportError
+        PS.check_log_id(log_id, "public_log")
+        if leader is not None and not valid_agent(leader):
+            deny("blocked_allowlist", "Identificador de líder no válido.")
+        cfg = self.executable(self.load_config())
+        s = next((k for k, c in copy_strategies(cfg).items() if c.get("public_stats_log") == log_id), None)
+        heads = seen = None
+        if s:
+            leader = cfg["copy_trading"].get("leader_agent_id")
+            ledger = Ledger(self.runtime, "live", cfg)
+            try:
+                heads, seen = S.witnessed(ledger, s), S.seen_opens(ledger, s)
+            finally:
+                ledger.close()
+        try:
+            return PS.verify_public(PS.PublicLog(self.transport), log_id, leader, s, heads, seen)
+        except TransportError as e:
+            deny("blocked_source", f"No se pudo leer el registro público: {e}")
 
     def _start_leader(self, cancel):
         from .leader import leader_strategies
@@ -799,6 +828,17 @@ class App:
             cfg = self.load_config() if self.config_path.exists() else {}
             return export_hifas_acl(cfg)
 
+    def _testnet_check(self, kind):
+        """The panel's connection test reads .env directly; keep it inside the testnet lock too."""
+        from . import testnet as TN
+        cfg = self.load_config()
+        if TN.enabled(cfg) and kind in TN.ENV:
+            from .exchanges import read_env_file
+            cur = (read_env_file(self.env_path).get(TN.ENV[kind]) or "").rstrip("/")
+            want = TN.resolve(cfg, kind, cur)
+            if cur != want and (cur or kind != "kraken_spot"):
+                deny("blocked_testnet", f"testnet activo: fija {TN.ENV[kind]}={want} o ejecuta 'zapi_bridge.py testnet enable'.")
+
     def test_exchange_account(self, adapter):
         """Prueba de conexión de solo lectura con Binance Futuros, Kraken Spot o Kraken Futures."""
         from .exchanges import adapter_class
@@ -807,6 +847,7 @@ class App:
             deny("blocked_allowlist", "Adaptador de exchange no válido.")
         module = __import__("bridge." + adapter, fromlist=["check_account"])
         with self.mutex:
+            self._testnet_check(adapter)
             return self.redact(module.check_account(self.env_path))
 
     def set_secret(self, name, value=None, clear=False, env_var=None):
@@ -1128,6 +1169,7 @@ class App:
         """Prueba de conexión de solo lectura con Binance (GET /api/v3/account)."""
         from .binance import check_account
         with self.mutex:
+            self._testnet_check("binance_spot")
             return self.redact(check_account(self.env_path))
 
     def detect_telegram(self):

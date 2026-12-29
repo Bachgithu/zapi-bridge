@@ -1,6 +1,6 @@
 # Leader automation: auto-copy, signals and copy controls
 
-Preview feature. Tested against simulated exchange traffic only; try it on a testnet before real money.
+Preview feature. Tested against simulated exchange traffic only; try it on a testnet before real money (see TESTNET_GUIDE.md).
 
 HEL cannot read prices or the internet. Strategies always run outside HEL (in your head, in TradingView, or in your own program). HEL only records each master event and distributes it.
 
@@ -20,13 +20,14 @@ Leader mode publishes to hifas, so it needs the **agent key** (`HIFAS_BRIDGE_AGE
       "daily_max_loss_pct": 3,
       "daily_max_trades": 5,
       "day_utc_offset_min": -300,
-      "stats_key": "servicio_stats_main"
+      "execute_on_leader": true,
+      "public_stats": true
     }
   }
 }
 ```
 
-Other options: `symbols` (default: the service's allowed symbols), `symbol_map` (e.g. `{"PF_XBTUSD": "BTCUSDT"}`), `group_window_s` (10), `settle_window_s` (2), `publish_without_stop` (false), `watch_transport` (`auto`|`poll`), `poll_interval_s` (5), `entry_ttl_s` (1800), `default_risk_pct`, `equity_override`, `include_equity_pct`, `max_signals_per_minute` (20), `history_slots` (3), `min_gap_s`.
+Other options: `symbols` (default: the service's allowed symbols), `symbol_map` (e.g. `{"PF_XBTUSD": "BTCUSDT"}`), `group_window_s` (10), `settle_window_s` (2), `publish_without_stop` (false), `watch_transport` (`auto`|`poll`), `poll_interval_s` (5), `entry_ttl_s` (1800), `default_risk_pct`, `equity_override`, `include_equity_pct`, `max_signals_per_minute` (20), `history_slots` (3), `min_gap_s`, `execute_on_leader` (true), `max_entry_deviation_pct` (1), `public_stats`, `public_stats_scope`, `stats_key`.
 
 ## 1. Auto-copy of manual trades
 
@@ -106,7 +107,17 @@ req = urllib.request.Request("http://127.0.0.1:8788" + path, body, {"X-ZAPI-Time
 print(urllib.request.urlopen(req).read())
 ```
 
-Signals are published to followers. They do not place an order on the leader's own account unless one of the leader's subaccounts mirrors the strategy.
+### Execution on the leader's own account
+
+By default (`execute_on_leader: true`) every signal is also executed on the strategy's `service` with the same managed-trade engine followers use: entry, exchange-side SL and TP, modifications and closes. The service's own limits apply (`max_notional_usdt` defaults to 15, so raise it). With `test_mode: true` on that service the order is only validated.
+
+- The entry runs on your account first. **If it fails, nothing is published** and the trade does not count toward the daily limit.
+- A `qty` is used exactly on your account. A market entry is refused if price moved more than `max_entry_deviation_pct` (1 %) from the signal.
+- Signals without an SL are refused unless `publish_without_stop` is on.
+- Changes and closes run on your account first. If your exchange is unavailable for 60 s, or refuses the change, followers still receive it and a full close keeps being retried on your account. The exception is a `cancel_entry` after your entry filled: it is dropped.
+- When your position ends on the exchange (SL, TP or by hand), a full close is published.
+- These fills count as real in the statistics. The watcher never re-publishes them.
+- Set `execute_on_leader: false` to publish only. Strategies without `service`, or whose `service` is already mirrored by a subaccount, stay publish-only.
 
 ## 4. Leader daily limits
 
@@ -125,6 +136,7 @@ HEL keeps only the latest event per key. The leader also writes each event to a 
 
 - **Copia automática:** el puente lee tu cuenta de Binance o Kraken y publica aperturas, cambios de SL/TP y cierres. Espera hasta 10 s el SL; sin SL no publica.
 - **Tamaño espejo:** `mirror_leader` usa el mismo % de riesgo (o de margen) que el líder.
-- **Señales:** webhook de TradingView y API local firmada con HMAC.
+- **Señales:** webhook de TradingView y API local firmada con HMAC. Por defecto también se ejecutan en tu propia cuenta (`execute_on_leader`); si tu entrada falla, no se publica. Sin SL se rechazan salvo `publish_without_stop`.
+- **Historial público:** `public_stats` publica las estadísticas en hifas. Ver VERIFIED_STATS.md.
 - **Límites diarios:** los define el líder; al alcanzarlos se pausan las entradas nuevas hasta el día siguiente.
 - **Seguidor:** omite entradas con más de 0,5 % de deslizamiento (o las convierte en límite) y puede dejar de copiar o reanudar cuando quiera.

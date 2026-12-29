@@ -6,6 +6,7 @@ Three layers:
      exchange count; anything else is labelled and excluded from the figures.
   2. A compact head (sequence, chain hash, totals) is anchored in a HEL key. hifas stamps who wrote
      it and when. Every reader remembers the heads it has seen and detects rewrites or rollbacks.
+     The full chain can instead go to a public append-only log (public_stats.py).
   3. Followers that opt in write their own fills to their own HEL key. The author of each
      attestation comes from hifas, not from the leader, so a verifier can count how many distinct
      followers saw the same entry and exit.
@@ -193,8 +194,8 @@ def _tables(db):
 
 def witness_event(ledger, strategy, req, ev, state, now):
     """Remember when this follower first saw each opening event."""
-    if ev.get("action") != "open":
-        return
+    if ev.get("action") != "open" or ev.get("type") == "LIMIT":
+        return  # a limit entry may never fill
     _tables(ledger.db)
     at = getattr(state, "published_at", None) or now
     with ledger.db:
@@ -425,7 +426,7 @@ def verify_bundle(bundle, heads=None, attestations=None, seen=None, pinned_key=N
         o = opens.get(tid)
         if o is None:
             errors.append(f"observed trade missing from history: {tid}")
-        elif abs(o["at"] - at) > LATE_OPEN_S:
+        elif abs((o["signaled_at"] if type(o.get("signaled_at")) is int else o["at"]) - at) > LATE_OPEN_S:
             errors.append(f"opening time differs from what was observed: {tid}")
     tol = Decimal(str(tolerance))
     per, confirmed = {}, set()

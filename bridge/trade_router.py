@@ -191,6 +191,27 @@ def direct_engine(cfg, ledger, adapters, service, clock, state=None, ev=None):
     return TradeEngine(ledger, v, service, "direct", service, g, {}, caps, clock, _rate(cfg, ledger, service, clock()))
 
 
+LEADER_ACCOUNT = "leader_self"
+
+
+def leader_engine(cfg, ledger, venue, strategy, target, clock):
+    """The leader's own account executing the leader's own signals."""
+    from .leader import leader_strategies
+    c = leader_strategies(cfg).get(strategy) or {}
+    _, sub = find_subaccount_for_service(cfg, target)
+    sub = sub or {}
+    g = {k: sub[k] for k in T.GUARD_KEYS if sub.get(k) is not None}
+    g.setdefault("allow_stop_loosening", True)
+    if c.get("publish_without_stop"):
+        g.setdefault("require_stop_loss", False)
+    if c.get("max_entry_deviation_pct") is not None:
+        g["max_entry_deviation_pct"] = c["max_entry_deviation_pct"]
+    if venue is None:
+        deny("blocked_allowlist", f"No hay adaptador local para {target}.")
+    return TradeEngine(ledger, venue, strategy, LEADER_ACCOUNT, target, g, {}, {"max_risk_pct": sub.get("max_risk_pct")},
+                       clock, _rate(cfg, ledger, target, clock()))
+
+
 def remember_expiry(ledger, strategy, req, ev, now, state):
     from .trade_engine import entry_expiry
     ev = T.parse(ev)
@@ -371,6 +392,8 @@ def monitor_all(cfg, ledger, adapters, clock):
                 continue
             if t["account"] == "follower_self" and copy_strategies(cfg).get(t["strategy"], {}).get("target_service") == t["target"]:
                 eng = follower_engine(cfg, ledger, adapters, t["strategy"], clock)
+            elif t["account"] == LEADER_ACCOUNT:
+                eng = leader_engine(cfg, ledger, _venue(adapters[t["target"]], t["target"]), t["strategy"], t["target"], clock)
             elif t["account"] == "direct":
                 eng = direct_engine(cfg, ledger, adapters, t["target"], clock)
             elif ((cfg.get("subaccounts") or {}).get(t["account"], {}).get("mirror_strategies") or {}

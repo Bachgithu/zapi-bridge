@@ -44,6 +44,9 @@ STRATEGY_KEYS = {
     "history_slots",
     "attest_key",
     "stats_key",
+    "public_stats_log",
+    "public_confirm",
+    "public_confirm_testnet",
 } | GUARD_KEYS
 DEFAULT_HISTORY = 3
 
@@ -102,6 +105,14 @@ def validate_copy_trading(cfg):
                 check_side_key(cfg, scfg[k], f"{strat_key}.{k}")
         if scfg.get("attest_key") and scfg.get("attest_key") == scfg.get("stats_key"):
             deny("blocked_allowlist", f"{strat_key}: attest_key y stats_key deben ser distintas.")
+        for k in ("public_confirm", "public_confirm_testnet"):
+            if k in scfg and type(scfg[k]) is not bool:
+                deny("blocked_allowlist", f"{strat_key}.{k} debe ser booleano.")
+        if scfg.get("public_stats_log") is not None:
+            from .public_stats import check_log_id
+            check_log_id(scfg["public_stats_log"], f"{strat_key}.public_stats_log")
+        elif scfg.get("public_confirm"):
+            deny("blocked_allowlist", f"{strat_key}.public_confirm requiere public_stats_log.")
         if "risk_pct" in scfg and scfg["risk_pct"] is not None:
             _check_pos(scfg["risk_pct"], f"{strat_key}.risk_pct", maximum=25.0)
         if "max_risk_pct" in scfg and scfg["max_risk_pct"] is not None:
@@ -219,7 +230,13 @@ class FollowerCopyRunner:
                     done = self._process(strategy_service, scfg, old)
                     if done["decision"] in R.RETRY:
                         return done
-                return self._process(strategy_service, scfg, state)
+                out = self._process(strategy_service, scfg, state)
+                if scfg.get("public_stats_log") and self.live and out.get("decision") not in R.RETRY:
+                    from . import public_stats as PS
+                    PS.watch(self.ledger, self.source, strategy_service, scfg["public_stats_log"],
+                             ct.get("leader_agent_id"), self.clock())
+                    PS.confirm_closed(self.cfg, self.ledger, self.source, strategy_service, scfg, self.clock())
+                return out
             except (PolicyBlocked, Blocked) as e:
                 return self.ledger.audit(e.decision, service=target_service, strategy=strategy_service, reason=e.reason)
             except TransportError as e:
@@ -260,7 +277,7 @@ class FollowerCopyRunner:
                     "untrusted_leader",
                 )
             R.check_gap(R.Store(self.ledger), self.ledger, strategy_service, ob)
-            if scfg.get("stats_key") or scfg.get("attest_key"):
+            if scfg.get("stats_key") or scfg.get("attest_key") or scfg.get("public_stats_log"):
                 from .stats import witness_event
                 witness_event(self.ledger, strategy_service, request_id, record, state, self.clock())
             try:
@@ -327,3 +344,6 @@ def attest_all(cfg, ledger, source, live, clock=time.time):
         if c.get("attest_key"):
             from .stats import publish_attestation
             publish_attestation(ledger, source, s, c["attest_key"], clock())
+        if c.get("public_confirm"):
+            from .public_stats import confirm_closed
+            confirm_closed(cfg, ledger, source, s, c, clock())

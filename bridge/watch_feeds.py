@@ -23,8 +23,10 @@ from .ws_client import WebSocket, WSClosed
 WS_URLS = {
     ("binance_futures", "fapi.binance.com"): "wss://fstream.binance.com/private/ws?listenKey={key}&events=ORDER_TRADE_UPDATE/ALGO_UPDATE",
     ("binance_futures", "testnet.binancefuture.com"): "wss://fstream.binancefuture.com/ws/{key}",
-    ("binance_futures", "demo-fapi.binance.com"): "wss://fstream.binancefuture.com/ws/{key}",
+    ("binance_futures", "demo-fapi.binance.com"): "wss://demo-fstream.binance.com/private/ws?listenKey={key}&events=ORDER_TRADE_UPDATE/ALGO_UPDATE",
     ("binance_spot", "testnet.binance.vision"): "wss://ws-api.testnet.binance.vision/ws-api/v3",
+    ("binance_spot", "api1.testnet.binance.vision"): "wss://ws-api.testnet.binance.vision/ws-api/v3",
+    ("binance_spot", "demo-api.binance.com"): "wss://demo-ws-api.binance.com/ws-api/v3",
     ("kraken_spot", "api.kraken.com"): "wss://ws-auth.kraken.com/v2",
     ("kraken_futures", "futures.kraken.com"): "wss://futures.kraken.com/ws/v1",
     ("kraken_futures", "demo-futures.kraken.com"): "wss://demo-futures.kraken.com/ws/v1",

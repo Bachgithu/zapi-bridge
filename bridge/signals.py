@@ -207,7 +207,8 @@ class SignalGate:
                 ev["expires_at"] = int(now) + ttl
             req = hub.new_id(s, f"{channel}:{sid if sid is not None else nonce}")
             r = hub.submit(s, ev, origin=channel, req=req)
-        return {"ok": True, "queued": True, "request_id": r["request_id"], "event": r["event"]}
+        return {"ok": True, "queued": True, "request_id": r["request_id"], "event": r["event"],
+                "execute_on_leader": r.get("execute_on_leader", False)}
 
 
 class SignalServer(ThreadingHTTPServer):

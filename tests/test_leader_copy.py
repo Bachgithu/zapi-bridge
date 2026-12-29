@@ -51,7 +51,8 @@ class Hel:
 
 
 def lead_cfg(**c):
-    out = cfg(OWNER, leader={"tradingview_port": 8790, "strategies": {STRAT: {"service": FUT, **c}}})
+    # These cases cover publishing alone; tests/test_leader_exec.py covers execution on the leader.
+    out = cfg(OWNER, leader={"tradingview_port": 8790, "strategies": {STRAT: {"service": FUT, "execute_on_leader": False, **c}}})
     out["services"].append(STRAT)
     return out
 
