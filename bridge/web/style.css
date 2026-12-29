@@ -149,3 +149,15 @@ td{padding:14px 16px;border-top:1px solid #f0f1f5;color:#344054}
 .account-line{margin:2px 0;font-size:13px}
 .account-balances{margin:6px 0;padding-left:18px;font-size:12px}
 .account-warning{margin:6px 0 0;font-size:12px;font-weight:600;color:#b54708}
+
+#tab-trading .panel{margin-bottom:16px}
+#tab-trading h3{margin-top:0}
+#tab-trading .row,#tab-trading .tr-actions{display:flex;flex-wrap:wrap;gap:10px;margin:10px 0;align-items:flex-end}
+#tab-trading .grow{flex:1 1 280px;min-width:0}
+#tab-trading input:not([type=checkbox]),#tab-trading select,#tab-trading textarea{width:100%;box-sizing:border-box}
+#tab-trading .row>input,#tab-trading .row>select{width:auto;flex:1 1 140px}
+#tab-trading details{margin-top:10px}
+#tab-trading pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f8f9fc;padding:12px;border-radius:8px;font-size:12px;user-select:all}
+.tr-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px;margin:12px 0}
+.tr-pick{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.tr-item{border-top:1px solid #e5e7eb;padding:10px 0;font-size:13px;overflow-wrap:anywhere}

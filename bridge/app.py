@@ -1116,7 +1116,7 @@ class App:
                 continue
             item = {k: e.get(k) for k in (
                 "at", "mode", "service", "action", "revision", "decision", "external_id", "reason")}
-            for k in ("proposed_by", "confirmed_by", "reason_code"):
+            for k in ("proposed_by", "confirmed_by", "reason_code", "simulated"):
                 if e.get(k) is not None:
                     item[k] = e[k]
             out.append(item)

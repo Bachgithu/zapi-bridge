@@ -166,6 +166,7 @@ en: {
 }
 };
 
+T.es.tabTrading = "Trading"; T.en.tabTrading = "Trading";
 const $ = id => document.getElementById(id);
 const csrf = document.querySelector('meta[name="csrf-token"]').content;
 let lang = "es";
@@ -669,7 +670,8 @@ function collect() {
    c[k] = $(k).value.split(",").map(x => x.trim()).filter(Boolean);
  if (!c.allowed_agents.length && c.agent_id) c.allowed_agents = [c.agent_id];
  if (!c.allowed_organizations.length && c.organization_id) c.allowed_organizations = [c.organization_id];
- c.service_policies = {};
+ // Keep policies of strategy keys, which have no service card.
+ c.service_policies = Object.fromEntries(Object.entries(c.service_policies || {}).filter(([id]) => !SERVICES.some(s => s.id === id)));
  for (const s of SERVICES) {
    const list = field => $("policy-"+field+"-"+s.key).value.split(",").map(x => x.trim()).filter(Boolean);
    c.service_policies[s.id] = {
@@ -839,6 +841,7 @@ function decisionLabel(e) {
  return e.decision || "—";
 }
 function decisionClass(e) {
+ if (["trade_opened","trade_tp_hit","trade_breakeven","trade_protected"].includes(e.decision)) return "good";
  if (e.decision === "applied" || e.decision === "activated" || e.decision === "baseline_recorded") return "good";
  if ((e.decision || "").startsWith("blocked_")) return "bad";
  return "neutral";
@@ -932,6 +935,7 @@ async function refresh(force=false) {
      restoreLocalUrls(urlDrafts);
    }
    credentialSignature = sig;
+   syncTradingUI();
    renderStatus();
  } catch (e) { notice(e.message, true); }
 }
@@ -943,14 +947,16 @@ function selectTab(name) {
    n.classList.toggle("selected", n.dataset.tab === name);
    n.setAttribute("aria-selected", String(n.dataset.tab === name));
  });
- $("savebar").classList.toggle("hidden", name === "control");
+ $("savebar").classList.toggle("hidden", name === "control" || name === "trading");
+ if (name === "trading" && typeof trLoad === "function" && state) trLoad();
 }
 let lastShownResult = null;
 function showResult(r) {
  lastShownResult = r;
  const box = $("result");
  const list = el("div", {class:"result-list"});
- for (const e of r.results || []) {
+ const rows = (r.results || []).flatMap(e => e.decision === "mirrored" ? e.results.map(x => ({...x, service:x.target_service})) : [e]);
+ for (const e of rows) {
    const reason = reasonText(e), actors = actorsText(e);
    const text = (e.service ? serviceName(e.service)+": " : "") + decisionLabel(e) +
      (reason ? " — "+reason : "") + (actors ? " · "+t("actors")+": "+actors : "");
@@ -983,6 +989,7 @@ document.querySelectorAll("[data-lang]").forEach(b => b.addEventListener("click"
    state.config = original;
    dirty = !!draft;
    restoreLocalUrls(urlDrafts);
+   syncTradingUI();
    renderStatus();
    if (!$("result").classList.contains("hidden") && lastShownResult) showResult(lastShownResult);
  }
@@ -1076,90 +1083,303 @@ $("audit-filter").addEventListener("change", () => state && renderAudit());
 
 translate();
 const initial = location.hash.slice(1);
-selectTab(["hifas","services","control"].includes(initial) ? initial : "services");
+selectTab(["hifas","services","control","trading"].includes(initial) ? initial : "services");
 refresh(true);
 setInterval(() => refresh(false), 2000);
 
-/* --- v0.5.0: Subaccounts, Roles, Mirroring & Copy-Trading UI --- */
-function syncSubaccountsUI() {
-  if (!state || !state.config) return;
-  const c = state.config;
-  const setVal = (id, v) => { const n = $(id); if (n) n.value = v; };
-  setVal("owner_agent_id", c.owner_agent_id || "");
-  setVal("rate_limit_scope", c.rate_limit_scope || (c.subaccounts ? "per_subaccount" : "global"));
-  setVal("max_writes_per_minute", c.max_writes_per_minute ?? 10);
-  setVal("max_writes_per_hour", c.max_writes_per_hour ?? 120);
-  const subEl = $("subaccounts-json");
-  if (subEl && document.activeElement !== subEl) {
-    subEl.value = c.subaccounts ? JSON.stringify(c.subaccounts, null, 2) : "{}";
-  }
-  const ctEl = $("copy-trading-json");
-  if (ctEl && document.activeElement !== ctEl) {
-    ctEl.value = c.copy_trading ? JSON.stringify(c.copy_trading, null, 2) : "";
-  }
-  if ($("sub-title")) {
-    $("sub-title").textContent = L("Subcuentas, Roles y Copy Trading", "Subaccounts, Roles & Copy Trading");
-    $("sub-desc").textContent = L(
-      "Asigna roles por subcuenta (lector / trader con límites de mercado, símbolos e importe), configura límites de frecuencia por subcuenta o activa el modo seguidor de Copy Trading sin custodia.",
-      "Assign per-subaccount roles (reader / trader with market, symbol and notional scopes), configure per-subaccount rate limits, or enable non-custodial Copy-Trading follower mode."
-    );
-  }
+/* --- Trading: subaccounts, copy trading, profiles, protections and order builder --- */
+const trLabels = {
+ trade_opened:["Entrada ejecutada","Entry filled"], trade_tp_hit:["Take profit ejecutado","Take profit filled"],
+ trade_breakeven:["Stop en breakeven","Stop at breakeven"], trade_closed:["Operación cerrada","Trade closed"],
+ trade_protected:["Protección restablecida","Protection restored"], trade_cancelled:["Operación cancelada","Trade cancelled"],
+ blocked_protection_failed:["Sin stop: posición cerrada","No stop: position closed"],
+ blocked_emergency_close_failed:["URGENTE: cierre fallido","URGENT: close failed"],
+ blocked_stop_loss_required:["Falta stop loss","Stop loss required"],
+ blocked_stop_loosening:["Riesgo adicional bloqueado","Added risk blocked"],
+ blocked_unsupported:["No admitido por el exchange","Unsupported by exchange"],
+ blocked_follower_guard:["Bloqueado por tus reglas","Blocked by your rules"],
+ skipped_already_copied:["Ya copiado","Already copied"], skipped_no_position:["Sin posición","No position"],
+ skipped_below_min_notional:["Bajo el mínimo","Below minimum"], monitor:["Seguimiento","Monitoring"]
+};
+const trActions = () => ({open:L("Abrir","Open"), close:L("Cerrar","Close"), cancel_entry:L("Cancelar entrada","Cancel entry"),
+ modify_entry:L("Modificar entrada","Modify entry"), move_stop:L("Mover stop","Move stop"),
+ modify_tp:L("Modificar take profit","Modify take profit"), set_trailing:L("Trailing stop","Trailing stop")});
+function trTranslateLabels() {
+ for (const [k,[es,en]] of Object.entries(trLabels)) { T.es[k]=es; T.en[k]=en; }
+ const names = trActions();
+ for (const a in names) for (const [p,n] of [["copy_","Copy"],["mirror_",L("Espejo","Mirror")],["managed_",""]])
+   T[lang][p+a] = (n ? n+" · " : "") + names[a];
+}
+const trClone = o => JSON.parse(JSON.stringify(o));
+let trSig = "", trData = {trades:[], capabilities:{}}, trDraft = {}, trLast = 0;
+const trVenues = {binance_futures:"Binance Futures", binance_spot:"Binance Spot", kraken_futures:"Kraken Futures", kraken_spot:"Kraken Spot"};
+
+function trField(id, text, value, opts, ph) {
+ let c;
+ if (opts) {
+   c = el("select", {id}, opts.map(o => { const [v,n] = Array.isArray(o) ? o : [o,o]; return el("option", {value:v, text:n}); }));
+   c.value = value ?? "";
+ } else {
+   c = el("input", {id, placeholder:ph || "", autocomplete:"off", spellcheck:"false", class:"mono"});
+   c.value = value ?? "";
+ }
+ return [label(text, c), c];
+}
+const trList = s => s.split(",").map(x => x.trim()).filter(Boolean);
+
+// Generic form: defs = [key, label, kind|options, placeholder]
+function trForm(prefix, defs, values, blank) {
+ const box = el("div", {class:"tr-grid"}), ctl = {};
+ for (const [k,text,kind,ph] of defs) {
+   let opts = null, val = values[k];
+   if (Array.isArray(kind)) opts = (blank === null ? [] : [["", blank]]).concat(kind);
+   else if (kind === "bool") { opts = (blank === null ? [] : [["", blank]]).concat([["true",L("Sí","Yes")],["false","No"]]); if (val != null) val = String(val); }
+   if (Array.isArray(val)) val = val.join(",");
+   const [l,c] = trField(prefix+"-"+k, text, val, opts, ph);
+   ctl[k]=c; box.append(l);
+ }
+ return {box, ctl, read() {
+   const out = {};
+   for (const [k,,kind] of defs) {
+     const v = ctl[k].value.trim();
+     if (!v) continue;
+     out[k] = kind === "int" || kind === "num" ? Number(v) : kind === "bool" ? v === "true" : kind === "list" ? trList(v) : v;
+     if (typeof out[k] === "number" && !isFinite(out[k])) throw new Error(L("Número no válido: ","Invalid number: ")+k);
+   }
+   return out;
+ }};
+}
+function trButton(id, text, fn, cls="secondary") {
+ return el("button", {type:"button", id, class:cls, text, onclick:() => perform(fn)});
+}
+function trPanel(title, desc, ...kids) {
+ return el("section", {class:"panel"}, [el("h3", {text:title}), el("p", {class:"hint", text:desc}), ...kids]);
+}
+async function trSaved(msg) { trSig = ""; await refresh(true); notice(msg + " " + L("El puente quedó en pausa.","The bridge is paused.")); }
+
+const trSel = {
+ type:() => [["MARKET",L("Mercado","Market")],["LIMIT",L("Límite","Limit")]],
+ tif:["GTC","IOC","FOK"],
+ margin:() => [["isolated",L("Aislado (isolated)","Isolated")],["cross",L("Cruzado (cross)","Cross")]],
+ trigger:() => [["mark",L("Precio de marca (mark)","Mark price")],["last",L("Último precio (last)","Last price")],["index",L("Índice (solo Kraken)","Index (Kraken only)")]],
+ be:() => [["0",L("Desactivado","Off")]].concat([1,2,3,4].map(n => [String(n), L("Tras TP","After TP")+n])),
+ unsup:() => [["reject",L("Rechazar la orden","Reject the order")],["skip",L("Omitir esa opción","Skip that option")]]
+};
+function trStyleDefs(typeKey) {
+ return [[typeKey,L("Tipo de entrada","Entry type"),trSel.type()], ["time_in_force","Time in force",trSel.tif],
+  ["post_only","Post-only","bool"], ["leverage",L("Apalancamiento","Leverage"),"int","5"],
+  ["margin_mode",L("Modo de margen (futuros)","Margin mode (futures)"),trSel.margin()],
+  ["trigger_type",L("Precio de disparo de SL/TP","SL/TP trigger price"),trSel.trigger()],
+  ["auto_breakeven",L("Breakeven automático","Auto-breakeven"),trSel.be()],
+  ["breakeven_offset_bps",L("Margen de breakeven (pb)","Breakeven offset (bps)"),"text","10"],
+  ["trailing",L("Trailing % (0 = desactivado)","Trailing % (0 = off)"),"text","1.5"],
+  ["on_unsupported",L("Si el exchange no lo admite","If the exchange doesn't support it"),trSel.unsup()]];
+}
+function trStyleOut(o) {
+ if (o.auto_breakeven != null) o.auto_breakeven = Number(o.auto_breakeven);
+ if (o.trailing != null) o.trailing = Number(o.trailing) === 0 ? false : {callback_pct:o.trailing};
+ return o;
 }
 
-document.addEventListener("DOMContentLoaded", () => {
-  const origRender = typeof renderForms === "function" ? renderForms : null;
-  if (origRender) {
-    window._origRenderForms = origRender;
-  }
-  const bind = (id, fn) => { const n = $(id); if (n) n.addEventListener("click", fn); };
-  bind("save-subaccounts", async () => {
-    try {
-      const raw = ($("subaccounts-json").value || "{}").trim();
-      const subs = raw ? JSON.parse(raw) : {};
-      const payload = {
-        owner_agent_id: ($("owner_agent_id").value || "").trim() || null,
-        rate_limit_scope: $("rate_limit_scope").value,
-        max_writes_per_minute: Number($("max_writes_per_minute").value || 10),
-        max_writes_per_hour: Number($("max_writes_per_hour").value || 120),
-        subaccounts: Object.keys(subs).length ? subs : null,
-      };
-      await api("POST", "/api/subaccounts", payload);
-      toast(L("Subcuentas guardadas.", "Subaccounts saved."));
-      await refresh();
-      syncSubaccountsUI();
-    } catch (e) { toast(e.message || String(e), true); }
-  });
-  bind("save-copy-trading", async () => {
-    try {
-      const raw = ($("copy-trading-json").value || "").trim();
-      const ct = raw ? JSON.parse(raw) : null;
-      await api("POST", "/api/copy-trading", { copy_trading: ct });
-      toast(L("Copy Trading guardado.", "Copy Trading saved."));
-      await refresh();
-      syncSubaccountsUI();
-    } catch (e) { toast(e.message || String(e), true); }
-  });
-  bind("save-sub-cred", async () => {
-    try {
-      const prefix = ($("sub-cred-prefix").value || "").trim().toUpperCase();
-      const kind = $("sub-cred-kind").value;
-      const key = ($("sub-cred-key").value || "").trim();
-      const secret = ($("sub-cred-secret").value || "").trim();
-      if (!prefix || !key || !secret) throw new Error(L("Completa prefijo, API Key y API Secret.", "Fill prefix, API Key and API Secret."));
-      await api("POST", "/api/secret", { name: "subaccount:" + prefix + ":" + kind + ":key", value: key });
-      await api("POST", "/api/secret", { name: "subaccount:" + prefix + ":" + kind + ":secret", value: secret });
-      $("sub-cred-key").value = "";
-      $("sub-cred-secret").value = "";
-      toast(L("Credenciales de subcuenta guardadas en .env.", "Subaccount credentials saved to .env."));
-    } catch (e) { toast(e.message || String(e), true); }
-  });
-  bind("export-hifas-acl", async () => {
-    try {
-      const data = await api("GET", "/api/hifas-acl-export");
-      const out = $("acl-export-out");
-      out.textContent = JSON.stringify(data, null, 2);
-      out.classList.remove("hidden");
-    } catch (e) { toast(e.message || String(e), true); }
-  });
-  setTimeout(syncSubaccountsUI, 400);
+function trProfiles(c) {
+ const all = c.trading_profiles || {};
+ const key = trDraft.pkey ?? (Object.keys(all)[0] || c.agent_id || "");
+ const p = trClone(all[key] || {});
+ if (p.trailing !== undefined) p.trailing = p.trailing ? p.trailing.callback_pct : "0";
+ const [keyL,keyC] = trField("tr-pkey", L("Trader (ag_…) o estrategia (servicio_…)","Trader (ag_…) or strategy (servicio_…)"), key, null, "ag_...");
+ keyC.addEventListener("change", () => { const v = keyC.value.trim(); if (v !== key && all[v]) { trDraft.pkey = v; trRender(); } });
+ const picks = el("div", {class:"tr-pick"}, Object.keys(all).map(k => trButton("tr-pick-"+k, k, async () => { trDraft.pkey=k; trRender(); }, k===key ? "primary" : "secondary")));
+ const f = trForm("tr-p", [...trStyleDefs("entry_type"), ["tp_split",L("Reparto de take profits (%)","Take-profit split (%)"),"list","50,30,20"],
+   ["risk_pct",L("Riesgo por operación (%)","Risk per trade (%)"),"text","1"],
+   ["sl_mode",L("Tipo de stop (Binance Futuros)","Stop type (Binance Futures)"),[["reduce_only","Reduce-only"],["close_position","closePosition"]]]], p, L("Sin definir","Not set"));
+ const save = async next => { await api("/api/trading-profiles", {trading_profiles:next}); };
+ return trPanel(L("Perfiles de trading","Trading profiles"),
+  L("Valores por defecto de cada trader o estrategia. Lo que indiques en una orden tiene prioridad, el perfil del trader pesa más que el de la estrategia y los topes de cada cuenta siempre se respetan.",
+    "Defaults for each trader or strategy. Anything set on an order wins, the trader's profile beats the strategy's, and each account's caps always apply."),
+  picks, keyL, f.box, el("div", {class:"tr-actions"}, [
+   trButton("tr-psave", L("Guardar perfil","Save profile"), async () => {
+     const k = keyC.value.trim(); trDraft.pkey = k;
+     await save({...all, [k]:trStyleOut(f.read())}); await trSaved(L("Perfil guardado.","Profile saved."));
+   }, "primary"),
+   trButton("tr-pnew", L("Nuevo","New"), async () => { trDraft.pkey=""; trRender(); }),
+   ...(all[key] ? [trButton("tr-pdel", L("Eliminar","Delete"), async () => { const n={...all}; delete n[key]; delete trDraft.pkey; await save(n); await trSaved(L("Perfil eliminado.","Profile deleted.")); }, "link")] : [])
+  ]));
+}
+
+function trAccounts(c) {
+ const out = [];
+ for (const [k,v] of Object.entries((c.copy_trading || {}).strategies || {})) out.push({id:"copy:"+k, copy:true, name:"Copy · "+k, v, path:x => x.copy_trading.strategies[k]});
+ for (const [s,sub] of Object.entries(c.subaccounts || {})) {
+   out.push({id:"sub:"+s, sub:true, name:L("Subcuenta","Subaccount")+" · "+(sub.label || s), v:sub, path:x => x.subaccounts[s]});
+   for (const [k,v] of Object.entries(sub.mirror_strategies || {})) out.push({id:"m:"+s+":"+k, name:L("Espejo","Mirror")+" · "+s+" ← "+k, v, path:x => x.subaccounts[s].mirror_strategies[k]});
+ }
+ return out;
+}
+function trGuards(c) {
+ const accts = trAccounts(c);
+ const title = L("Protecciones por cuenta","Per-account protections");
+ const desc = L("Reglas de esta computadora para cada estrategia copiada, espejo o subcuenta. Solo pueden endurecer lo que envía el líder.",
+                "Rules on this computer for each copied strategy, mirror or subaccount. They can only tighten what the leader sends.");
+ if (!accts.length) return trPanel(title, desc, el("p", {text:L("Primero configura una subcuenta o Copy Trading más abajo.","Set up a subaccount or Copy Trading below first.")}));
+ const a = accts.find(x => x.id === trDraft.acct) || accts[0];
+ const [selL,sel] = trField("tr-acct", L("Cuenta","Account"), a.id, accts.map(x => [x.id,x.name]));
+ sel.addEventListener("change", () => { trDraft.acct = sel.value; trRender(); });
+ const only = (v,n) => [[v, L("Solo ","Only ")+n]];
+ const defs = [["require_stop_loss",L("Exigir stop loss","Require stop loss"),"bool"],
+  ["allow_stop_loosening",L("Permitir alejar el stop","Allow widening the stop"),"bool"],
+  ["allowed_margin_modes",L("Modo de margen","Margin mode"),[...only("isolated",L("aislado","isolated")),...only("cross",L("cruzado","cross"))]],
+  ["allowed_trigger_types",L("Precio de disparo","Trigger price"),[...only("mark","mark"),...only("last","last"),...only("index","index")]],
+  ["allowed_entry_types",L("Tipo de entrada","Entry type"),[...only("MARKET","MARKET"),...only("LIMIT","LIMIT")]],
+  ["breakeven_after_tp",L("Forzar breakeven tras","Force breakeven after"),[1,2,3,4].map(n => [String(n),"TP"+n])],
+  ["max_trailing_pct",L("Trailing máximo (%)","Max trailing (%)"),"num","2"],
+  ["fallback_trailing_pct",L("Trailing si el líder no pone (%)","Trailing when leader sets none (%)"),"num","1.5"],
+  ["max_entry_deviation_pct",L("Desvío máx. de precio (%)","Max price deviation (%)"),"num","1"],
+  ["max_risk_pct",L("Riesgo máximo (%)","Max risk (%)"),"num","3"]];
+ if (a.sub) defs.unshift(["managed_trades",L("Gestionar todas las órdenes","Manage every order"),"bool"]);
+ else defs.push(["max_leverage",L("Apalancamiento máximo","Max leverage"),"int","5"], ["max_notional_usdt",L("Importe máximo (USDT)","Max notional (USDT)"),"num","5000"]);
+ const save = cfgNew => a.copy ? api("/api/copy-trading", {copy_trading:cfgNew.copy_trading}) : api("/api/subaccounts", {subaccounts:cfgNew.subaccounts});
+ const f = trForm("tr-g", defs, a.v, L("Por defecto","Default"));
+ return trPanel(title, desc, selL, f.box,
+  el("p", {class:"hint", text:L("Por defecto se exige stop loss. En copias y espejos no se permite alejar el stop.","By default a stop loss is required, and copied or mirrored stops cannot be widened.")}),
+  el("div", {class:"tr-actions"}, [trButton("tr-gsave", L("Guardar protecciones","Save protections"), async () => {
+    const n = trClone(state.config), o = a.path(n), got = f.read();
+    for (const [k] of defs) {
+      if (got[k] === undefined) delete o[k];
+      else o[k] = k.startsWith("allowed_") ? [got[k]] : k === "breakeven_after_tp" ? Number(got[k]) : got[k];
+    }
+    await save(n); await trSaved(L("Protecciones guardadas.","Protections saved."));
+  }, "primary")]));
+}
+
+function trBuilder(c) {
+ const d = trDraft.order || (trDraft.order = {action:"open", side:"BUY", trader:c.agent_id || "", venue:"binance_futures", ttl:"30"});
+ const A = trActions(), act = d.action;
+ const head = trForm("tr-o", [["action",L("Acción","Action"),Object.entries(A)], ["venue","Exchange",Object.entries(trVenues)]], d, null);
+ head.ctl.action.addEventListener("change", () => { keep(); trDraft.order = {action:head.ctl.action.value, side:"BUY", trader:d.trader, strategy:d.strategy, venue:d.venue, ref:d.ref}; trRender(); });
+ const who = trForm("tr-w", [["trader",L("Perfil del trader (opcional)","Trader profile (optional)"),"text","ag_..."], ["strategy",L("Perfil de la estrategia (opcional)","Strategy profile (optional)"),"text","servicio_..."]], d, "");
+ const ref = ["ref",L("request_id de la orden original","Original order's request_id"),"text","trade_001"];
+ const sym = ["symbol",L("Símbolo","Symbol"),"text","BTCUSDT"], px = ["price",L("Precio","Price"),"text","100000"];
+ const sl = ["stop_loss","Stop loss","text","98000"], tp = ["take_profits",L("Take profits (precio:%, …)","Take profits (price:%, …)"),"text","102000:50,104000:50"];
+ const defs = {
+  open:[sym, ["side",L("Lado","Side"),["BUY","SELL"]], px, ["entry_price",L("Precio de referencia (mercado)","Reference price (market)"),"text","100000"], sl, tp,
+        ["risk_pct",L("Riesgo (%)","Risk (%)"),"text","1"], ["equity_pct",L("o capital (%)","or equity (%)"),"text","10"], ["quantity",L("o cantidad (orden directa)","or quantity (direct order)"),"text","0.01"]],
+  close:[ref, sym, ["close_pct",L("% a cerrar","% to close"),"text","100"]], cancel_entry:[ref, sym],
+  modify_entry:[ref, sym, px, ["time_in_force","Time in force",trSel.tif], ["post_only","Post-only","bool"], sl, tp],
+  move_stop:[ref, sym, ["stop_loss",L("Nuevo stop (precio o breakeven)","New stop (price or breakeven)"),"text","breakeven"]],
+  modify_tp:[ref, sym, ["tp_index",L("Nº de TP","TP number"),"int","2"], px, ["take_profits",L("o lista completa","or full list"),"text","104000:60,106000:40"]],
+  set_trailing:[ref, sym, ["trailing",L("Trailing % (0 = quitar)","Trailing % (0 = remove)"),"text","1"], ["activation_price",L("Precio de activación","Activation price"),"text","103000"]]
+ }[act];
+ const main = trForm("tr-o", defs, d, "—");
+ const style = trForm("tr-o", trStyleDefs("type"), d, L("Según perfil","From profile"));
+ const exp = trForm("tr-o", [["ttl",L("Válida durante (minutos)","Valid for (minutes)"),"int",L("sin vencimiento","no expiry")]], d, "");
+ const forms = [head, who, main, exp].concat(act === "open" ? [style] : []);
+ function keep() { for (const f of forms) for (const [k,n] of Object.entries(f.ctl)) d[k] = n.value; }
+ const out = el("div", {id:"tr-out"});
+ const go = trButton("tr-build", L("Generar registro","Build record"), async () => {
+   keep(); out.replaceChildren();
+   const {ttl, venue, action, ...rest} = {...head.read(), ...main.read(), ...exp.read(), ...(act === "open" ? style.read() : {})};
+   const o = trStyleOut({action:act, ...rest});
+   if (o.take_profits) o.take_profits = trList(o.take_profits).map(x => { const [price,pct] = x.split(":"); return pct ? {price,pct} : {price}; });
+   if (o.activation_price && o.trailing) o.trailing.activation_price = o.activation_price;
+   delete o.activation_price;
+   if (ttl) o.expires_at = Math.floor(Date.now()/1000) + ttl*60;
+   const r = await api("/api/trades/compose", {order:o, adapter:venue, ...who.read()});
+   out.append(el("pre", {class:"mono", id:"tr-record", text:r.record}),
+     el("p", {class:"hint", text:r.length+"/"+r.max_length+L(" caracteres. Pega este texto como record en hifas, con objective=crear y un request_id nuevo."," characters. Paste this as the record on hifas, with objective=crear and a fresh request_id.")}));
+   if (r.from_profile.length) out.append(el("p", {class:"account-line", text:L("Tomado del perfil: ","From profile: ")+r.from_profile.join(", ")}));
+   for (const w of r.warnings) out.append(el("p", {class:"account-warning", text:L("No admitido en este exchange: ","Not supported on this exchange: ")+w}));
+ }, "primary");
+ return trPanel(L("Generador de órdenes","Order builder"),
+  L("Crea el texto compacto para publicar en hifas. Aquí no se envía ninguna orden al exchange.","Creates the compact text to publish on hifas. No order is sent to the exchange from here."),
+  head.box, ...(act === "open" ? [who.box] : []), main.box,
+  ...(act === "open" ? [el("details", {open:true}, [el("summary", {text:L("Ajustes solo para esta orden","Overrides for this order")}), style.box])] : []),
+  exp.box, go, out);
+}
+
+function trTable() {
+ const caps = trData.capabilities || {};
+ if (!Object.keys(caps).length) return el("div");
+ const rows = Object.entries(caps).map(([k,v]) => el("tr", {}, [trVenues[k], "MARKET / LIMIT (GTC, IOC, FOK, post-only)",
+   v.oco ? "OCO" : L("Nativos reduce-only","Native reduce-only"), v.triggers.join(", "), v.margin_modes.join(", ") || "—",
+   v.trailing ? v.trailing.join("–")+" %"+(v.trailing_activation ? L(", con activación",", activation price") : "") : "—"].map(x => el("td", {text:x}))));
+ return trPanel(L("Soporte por exchange","Support per exchange"), "",
+  el("div", {class:"table-wrap"}, [el("table", {}, [el("thead", {}, [el("tr", {}, ["Exchange",L("Entrada","Entry"),"SL/TP",L("Disparo","Trigger"),L("Margen","Margin"),"Trailing"].map(x => el("th", {text:x})))]), el("tbody", {}, rows)])]));
+}
+function trRenderList() {
+ const box = $("tr-list"); if (!box) return;
+ const st = {pending:L("pendiente","pending"), open:L("abierta","open"), closed:L("cerrada","closed"), cancelled:L("cancelada","cancelled"),
+   rejected:L("rechazada","rejected"), uncertain:L("por confirmar","unconfirmed"), closing:L("cerrando","closing")};
+ box.replaceChildren(...(trData.trades.length ? trData.trades.map(x => el("div", {class:"tr-item"}, [
+   el("strong", {text:x.symbol+" "+x.side+" · "+(st[x.status] || x.status)+(x.simulated ? L(" (prueba)"," (test)") : "")}),
+   el("div", {class:"mono", text:[x.trade_id, x.target, x.open_quantity+"/"+x.quantity+" @ "+x.entry, "SL "+(x.stop_loss || "—"),
+     x.leverage ? x.leverage+"x" : "", x.margin_mode || "", x.trigger_type || ""].filter(Boolean).join(" · ")}),
+   el("div", {class:"mono muted", text:x.orders.filter(o => o.state === "open").map(o => o.leg+" "+o.qty+" @ "+([o.price,o.tp,o.stop].filter(Boolean).join("/") || o.callback+"%")).join("  |  ")})
+ ])) : [el("p", {class:"muted", text:L("Todavía no hay operaciones.","No trades yet.")})]));
+}
+async function trLoad() {
+ trLast = Date.now();
+ try { const d = await api("/api/trades"); const had = Object.keys(trData.capabilities).length; trData = d;
+   if (!had && $("tr-caps")) $("tr-caps").replaceChildren(trTable()); trRenderList(); } catch (_) {}
+}
+function trRender() {
+ const c = state.config;
+ $("trading-root").replaceChildren(
+   trPanel(L("Operaciones","Trades"), L("El puente revisa las ejecuciones en cada ciclo de vigilancia. Deja la vigilancia activa y usa un intervalo corto (10 s).","The bridge checks fills on every watch cycle. Keep watching on with a short interval (10 s)."), el("div", {id:"tr-list"})),
+   trProfiles(c), trGuards(c), trBuilder(c), el("div", {id:"tr-caps"}, [trTable()]));
+ trRenderList();
+}
+
+const trStatic = {"sub-title":["Subcuentas, roles y Copy Trading","Subaccounts, roles & Copy Trading"],
+ "sub-desc":["Asigna roles por subcuenta, configura límites de frecuencia o activa el modo seguidor sin custodia.","Assign per-subaccount roles, set rate limits, or enable non-custodial follower mode."],
+ "lbl-owner":["Agente propietario","Owner agent"], "lbl-rl-scope":["Límite de frecuencia","Rate limit"],
+ "lbl-rl-min":["Máx/min","Max/min"], "lbl-rl-hr":["Máx/hora","Max/hour"],
+ "lbl-subaccounts":["Subcuentas y permisos (JSON)","Subaccounts & permissions (JSON)"], "lbl-copy-trading":["Modo seguidor · Copy Trading (JSON)","Follower mode · Copy Trading (JSON)"],
+ "save-subaccounts":["Guardar subcuentas","Save subaccounts"], "save-copy-trading":["Guardar Copy Trading","Save Copy Trading"],
+ "export-hifas-acl":["Exportar ACL para hifas","Export hifas ACL"], "lbl-sub-creds":["Credenciales por subcuenta (.env aislado)","Per-subaccount credentials (isolated .env)"],
+ "save-sub-cred":["Guardar llave","Save key"], "trade-title":["Trading y Copy Trading","Trading & Copy Trading"],
+ "trade-desc":["Stop loss, take profits y trailing colocados en el exchange. Si el stop no se puede colocar, la posición se cierra de inmediato.","Stop loss, take profits and trailing placed on the exchange. If the stop can't be placed, the position is closed immediately."]};
+function syncTradingUI() {
+ if (!state || !state.config) return;
+ const c = state.config;
+ const sig = JSON.stringify([lang, c.agent_id, c.copy_trading, c.subaccounts, c.owner_agent_id, c.trading_profiles, c.rate_limit_scope]);
+ if (tab === "trading" && Date.now() - trLast > 10000) trLoad();
+ if (sig === trSig) return;
+ trSig = sig;
+ trTranslateLabels();
+ for (const [id,v] of Object.entries(trStatic)) $(id).textContent = L(...v);
+ $("rate_limit_scope").options[0].textContent = L("Por subcuenta","Per subaccount");
+ $("owner_agent_id").value = c.owner_agent_id || "";
+ $("rate_limit_scope").value = c.rate_limit_scope || (c.subaccounts ? "per_subaccount" : "global");
+ $("max_writes_per_minute").value = c.max_writes_per_minute ?? 3;
+ $("max_writes_per_hour").value = c.max_writes_per_hour ?? 10;
+ $("subaccounts-json").value = JSON.stringify(c.subaccounts || {}, null, 2);
+ $("copy-trading-json").value = c.copy_trading ? JSON.stringify(c.copy_trading, null, 2) : "";
+ trRender();
+}
+const trOn = (id, fn) => $(id).addEventListener("click", () => perform(fn));
+trOn("save-subaccounts", async () => {
+ const subs = JSON.parse($("subaccounts-json").value.trim() || "{}");
+ await api("/api/subaccounts", {owner_agent_id:$("owner_agent_id").value.trim() || null, rate_limit_scope:$("rate_limit_scope").value,
+   max_writes_per_minute:Number($("max_writes_per_minute").value), max_writes_per_hour:Number($("max_writes_per_hour").value),
+   subaccounts:Object.keys(subs).length ? subs : null});
+ await trSaved(L("Subcuentas guardadas.","Subaccounts saved."));
+});
+trOn("save-copy-trading", async () => {
+ const raw = $("copy-trading-json").value.trim();
+ await api("/api/copy-trading", {copy_trading:raw ? JSON.parse(raw) : null});
+ await trSaved(L("Copy Trading guardado.","Copy Trading saved."));
+});
+trOn("save-sub-cred", async () => {
+ const prefix = $("sub-cred-prefix").value.trim().toUpperCase(), kind = $("sub-cred-kind").value;
+ const key = $("sub-cred-key").value.trim(), secret = $("sub-cred-secret").value.trim();
+ if (!prefix || !key || !secret) throw new Error(L("Completa prefijo, API Key y API Secret.","Fill prefix, API Key and API Secret."));
+ await api("/api/secret", {name:"subaccount:"+prefix+":"+kind+":key", value:key});
+ await api("/api/secret", {name:"subaccount:"+prefix+":"+kind+":secret", value:secret});
+ $("sub-cred-key").value = ""; $("sub-cred-secret").value = "";
+ notice(L("Credenciales de subcuenta guardadas en .env.","Subaccount credentials saved to .env."));
+});
+trOn("export-hifas-acl", async () => {
+ const out = $("acl-export-out");
+ out.textContent = JSON.stringify(await api("/api/hifas-acl-export"), null, 2);
+ out.classList.remove("hidden");
 });

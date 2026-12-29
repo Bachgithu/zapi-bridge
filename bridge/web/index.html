@@ -30,6 +30,7 @@
     <button type="button" role="tab" data-tab="hifas"><span>01</span><b data-i18n="tabHifas"></b></button>
     <button type="button" role="tab" data-tab="services"><span>02</span><b data-i18n="tabServices"></b></button>
     <button type="button" role="tab" data-tab="control"><span>03</span><b data-i18n="tabControl"></b></button>
+    <button type="button" role="tab" data-tab="trading"><span>04</span><b data-i18n="tabTrading"></b></button>
   </nav>
   <div id="notice" class="notice hidden" role="status" aria-live="polite"></div>
 
@@ -132,10 +133,13 @@
     </div>
   </section>
 
-  <section class="panel" id="subaccounts-panel" style="margin-top:16px">
+  <section id="tab-trading" class="tab hidden">
+  <div class="section-head"><div><h2 id="trade-title"></h2><p id="trade-desc"></p></div></div>
+  <div id="trading-root"></div>
+  <section class="panel" id="subaccounts-panel">
     <h3 id="sub-title">Subcuentas, Roles y Copy Trading</h3>
     <p class="hint" id="sub-desc">Asigna roles por subcuenta (lector / trader con límites de mercado, símbolos e importe), configura límites de frecuencia por subcuenta o activa el modo seguidor de Copy Trading sin custodia.</p>
-    <div class="row wrap" style="gap:10px;margin-bottom:10px">
+    <div class="row wrap">
       <label class="grow"><span id="lbl-owner">Agente propietario (owner_agent_id)</span>
         <input id="owner_agent_id" class="mono" placeholder="ag_..." autocomplete="off" spellcheck="false">
       </label>
@@ -146,31 +150,31 @@
         </select>
       </label>
       <label><span id="lbl-rl-min">Máx/min</span>
-        <input id="max_writes_per_minute" type="number" min="1" max="30" value="10" style="width:76px">
+        <input id="max_writes_per_minute" type="number" min="1" max="30" value="10">
       </label>
       <label><span id="lbl-rl-hr">Máx/hora</span>
-        <input id="max_writes_per_hour" type="number" min="1" max="300" value="120" style="width:86px">
+        <input id="max_writes_per_hour" type="number" min="1" max="300" value="120">
       </label>
     </div>
-    <div class="row wrap" style="gap:12px">
+    <div class="row wrap">
       <label class="grow">
         <span id="lbl-subaccounts">Subcuentas y permisos (JSON)</span>
-        <textarea id="subaccounts-json" class="mono" rows="7" style="width:100%" spellcheck="false" placeholder="{}"></textarea>
+        <textarea id="subaccounts-json" class="mono" rows="7" spellcheck="false" placeholder="{}"></textarea>
       </label>
       <label class="grow">
         <span id="lbl-copy-trading">Modo Seguidor · Copy Trading (JSON)</span>
-        <textarea id="copy-trading-json" class="mono" rows="7" style="width:100%" spellcheck="false" placeholder="{}"></textarea>
+        <textarea id="copy-trading-json" class="mono" rows="7" spellcheck="false" placeholder="{}"></textarea>
       </label>
     </div>
-    <div class="row wrap" style="gap:8px;margin-top:8px">
+    <div class="row wrap">
       <button type="button" id="save-subaccounts" class="secondary">Guardar subcuentas / Save subaccounts</button>
       <button type="button" id="save-copy-trading" class="secondary">Guardar Copy Trading / Save Copy Trading</button>
       <button type="button" id="export-hifas-acl" class="link">Exportar ACL para hifas / Export hifas ACL</button>
     </div>
-    <details style="margin-top:10px">
+    <details>
       <summary id="lbl-sub-creds">Credenciales por subcuenta (.env aislado / Isolated .env credentials)</summary>
-      <div class="row wrap" style="gap:8px;margin-top:8px">
-        <input id="sub-cred-prefix" class="mono" placeholder="SUB_CLIENT_A" style="width:150px">
+      <div class="row wrap">
+        <input id="sub-cred-prefix" class="mono" placeholder="SUB_CLIENT_A">
         <select id="sub-cred-kind">
           <option value="binance_spot">Binance Spot</option>
           <option value="binance_futures">Binance Futures</option>
@@ -182,7 +186,8 @@
         <button type="button" id="save-sub-cred" class="secondary">Guardar llave / Save key</button>
       </div>
     </details>
-    <pre id="acl-export-out" class="mono hidden" style="margin-top:8px;max-height:220px;overflow:auto"></pre>
+    <pre id="acl-export-out" class="mono hidden"></pre>
+  </section>
   </section>
 
   <footer id="savebar" class="savebar">
