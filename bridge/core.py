@@ -44,13 +44,39 @@ class Bridge:
                 return []
             if self.live:
                 require_live(self.env, self.live, self.stop_file)
-            return trade_router.monitor_all(self.cfg, self.ledger, self.adapters, self.clock)
+            out = trade_router.monitor_all(self.cfg, self.ledger, self.adapters, self.clock)
+            if out:
+                from .copy_trade import attest_all
+                attest_all(self.cfg, self.ledger, self.source, self.live, self.clock)
+            return out
 
     def sync(self, service):
         if service in trade_router.copy_strategies(self.cfg):
             from .copy_trade import FollowerCopyRunner
             return FollowerCopyRunner(self.cfg, self.source, self.ledger, self.adapters, env=self.env,
                                       live=self.live, stop_file=self.stop_file, clock=self.clock).sync_strategy(service)
+        if service in ((self.cfg.get("leader") or {}).get("strategies") or {}) and not enrolled_subaccounts(self.cfg, service):
+            return self.ledger.audit("skipped_leader_stream", service=service,
+                                     reason="Estrategia publicada por este puente como líder.")
+        enrolled = enrolled_subaccounts(self.cfg, service)
+        if enrolled and not (self.stop_file and os.path.exists(self.stop_file)):
+            from .copy_trade import DEFAULT_HISTORY
+            slots = max(m.get("history_slots", DEFAULT_HISTORY) for _, _, m in enrolled)
+            try:
+                if self.live:
+                    require_live(self.env, self.live, self.stop_file)
+                state = self.source.read(service)
+                for old in trade_router.missed_events(self.source, self.ledger, service, state, slots):
+                    done = self._sync(service, old)
+                    if done.get("decision") in trade_router.RETRY or any(
+                            r.get("decision") in trade_router.RETRY for r in done.get("results") or []):
+                        return done
+                return self._sync(service, state)
+            except (Blocked, TransportError):
+                pass  # the normal path below reports it
+        return self._sync(service)
+
+    def _sync(self, service, preloaded=None):
         revision = request_id = None
         actors = {}
         with self.ledger.lock():
@@ -62,7 +88,7 @@ class Bridge:
                 if self.live:
                     require_live(self.env, self.live, self.stop_file)
 
-                state = self.source.read(service)
+                state = preloaded if preloaded is not None else self.source.read(service)
                 if isinstance(state, dict) and isinstance(state.get("outbox"), dict):
                     revision = state["outbox"].get("revision")
                     request_id = state["outbox"].get("request_id")

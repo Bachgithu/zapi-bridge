@@ -15,7 +15,7 @@ SYMBOL_RE = re.compile(r"[A-Z0-9][A-Z0-9_/]{1,29}")  # includes PF_XBTUSD and XB
 ROLES = ("reader", "trader")
 MARKETS = ("spot", "futures")
 SIDES = ("BUY", "SELL")
-SIZING_MODES = ("risk_pct", "equity_pct")
+SIZING_MODES = ("risk_pct", "equity_pct", "mirror_leader")
 
 SUBACCOUNT_KEYS = {
     "label", "services", "credential_prefix", "approval_rule",
@@ -32,6 +32,7 @@ TRADE_ACTIONS = ("open", "close", "cancel_entry", "modify_entry", "move_stop", "
 MIRROR_STRATEGY_KEYS = {
     "enabled", "target_service", "sizing_mode", "risk_pct", "equity_pct",
     "max_notional_usdt", "max_leverage", "allowed_symbols", "max_risk_pct", "allowed_sides",
+    "max_equity_pct", "history_slots",
 }
 
 SPOT_ADAPTERS = {"binance_spot", "kraken_spot"}
@@ -214,8 +215,14 @@ def validate_subaccounts(cfg):
                 deny("blocked_allowlist", f"mirror_strategies.{strat_svc}.target_service debe estar en subaccounts.{sub_id}.services.")
             mode = mcfg.get("sizing_mode")
             if mode not in SIZING_MODES:
-                deny("blocked_risk", f"sizing_mode debe ser 'risk_pct' o 'equity_pct' en {sub_id}.{strat_svc}.")
-            if mode == "risk_pct":
+                deny("blocked_risk", f"sizing_mode debe ser 'risk_pct', 'equity_pct' o 'mirror_leader' en {sub_id}.{strat_svc}.")
+            from .copy_trade import check_history
+            check_history(mcfg, f"{sub_id}.{strat_svc}")
+            if mcfg.get("max_equity_pct") is not None:
+                _check_positive_num(mcfg["max_equity_pct"], f"{sub_id}.{strat_svc}.max_equity_pct", maximum=100.0)
+            if mode == "mirror_leader":
+                pass
+            elif mode == "risk_pct":
                 _check_positive_num(mcfg.get("risk_pct"), f"{sub_id}.{strat_svc}.risk_pct", maximum=25.0)
             else:
                 _check_positive_num(mcfg.get("equity_pct"), f"{sub_id}.{strat_svc}.equity_pct", maximum=100.0)

@@ -21,6 +21,9 @@ REF_RE = re.compile(r"[a-z][a-z0-9_]{0,39}")
 AGENT_RE = re.compile(r"ag_[a-f0-9]{16}")
 STRAT_RE = re.compile(r"servicio_[a-z0-9_]{1,31}")
 ACTIONS = ("open", "close", "cancel_entry", "modify_entry", "move_stop", "modify_tp", "set_trailing")
+# Strategy-wide controls published by a leader. Kept apart from ACTIONS, which mirrors hifas scopes.
+CONTROL_ACTIONS = ("halt", "resume")
+HALT_REASONS = ("daily_loss", "daily_trades", "manual")
 BREAKEVEN = "breakeven"
 HUNDRED = Decimal(100)
 D0 = Decimal(0)
@@ -37,6 +40,8 @@ FIELDS = {
     "move_stop": {"ref", "symbol", "stop_loss", "breakeven_offset_bps", "expires_at"},
     "modify_tp": {"ref", "symbol", "tp_index", "price", "take_profits", "expires_at"},
     "set_trailing": {"ref", "symbol", "trailing", "expires_at"},
+    "halt": {"until", "halt_reason"},
+    "resume": {"expires_at"},
 }
 # Fields introduced by managed trades; seeing one routes a direct subaccount order to the engine.
 NEW_FIELDS = {"action", "ref", "take_profits", "take_profit", "trailing", "margin_mode", "trigger_type",
@@ -213,7 +218,9 @@ def _field(k, v, action):
         return num(v, k, 100)
     if k == "tp_index":
         return integer(v, k, 1, MAX_TPS)
-    if k == "expires_at":
+    if k == "halt_reason":
+        return choice(v, k, HALT_REASONS)
+    if k in ("expires_at", "until"):
         return integer(v, k, 1, 9999999999)
     return num(v, k)
 
@@ -232,7 +239,7 @@ def normalize(obj):
             bad(f"Campo repetido: {key}.")
         raw[key] = v
     action = raw.pop("action", "close" if raw.get("close_pct") is not None else "open")
-    if not isinstance(action, str) or action not in ACTIONS:
+    if not isinstance(action, str) or action not in ACTIONS + CONTROL_ACTIONS:
         bad("action no válida; usa " + ", ".join(ACTIONS) + ".")
     if obj.get("reduceOnly") is True and action == "open":
         bad("Para cerrar usa action=close con close_pct.")
@@ -252,11 +259,11 @@ def normalize(obj):
             continue
         ev[k] = _field(k, v, action)
     need = {"open": ("symbol", "side"), "close": ("close_pct",), "modify_entry": ("price",),
-            "move_stop": ("stop_loss",), "set_trailing": ("trailing",)}.get(action, ())
+            "move_stop": ("stop_loss",), "set_trailing": ("trailing",), "halt": ("until",)}.get(action, ())
     for k in need:
         if k not in ev:
             bad(f"{action} requiere {k}.")
-    if action != "open" and "ref" not in ev and "symbol" not in ev:
+    if action != "open" and action not in CONTROL_ACTIONS and "ref" not in ev and "symbol" not in ev:
         bad(f"{action} requiere ref o symbol.")
     if action == "close" and ev.get("type") == "LIMIT":
         deny("blocked_unsupported", "Los cierres gestionados solo se ejecutan a mercado (MARKET).")
@@ -305,16 +312,17 @@ def parse(raw):
 
 # ---------------------------------------------------------------- compact wire format
 CODES = {"open": "o", "close": "c", "cancel_entry": "x", "modify_entry": "m", "move_stop": "s",
-         "modify_tp": "t", "set_trailing": "r"}
+         "modify_tp": "t", "set_trailing": "r", "halt": "h", "resume": "g"}
 KEYS = {"symbol": "s", "side": "d", "type": "t", "price": "p", "entry_price": "e", "time_in_force": "f",
         "post_only": "o", "stop_loss": "sl", "take_profits": "tp", "risk_pct": "r", "equity_pct": "q",
         "quantity": "n", "leverage": "l", "margin_mode": "mm", "trigger_type": "w", "auto_breakeven": "b",
         "breakeven_offset_bps": "bo", "trailing": "tr", "on_unsupported": "u", "sl_mode": "sm",
-        "expires_at": "x", "ref": "i", "close_pct": "c", "tp_index": "ti", "profile_defaults": "pd"}
+        "expires_at": "x", "ref": "i", "close_pct": "c", "tp_index": "ti", "profile_defaults": "pd", "until": "hu", "halt_reason": "hr"}
 SHORT = {"side": {"BUY": "b", "SELL": "s"}, "type": {"MARKET": "m", "LIMIT": "l"},
          "time_in_force": {"GTC": "g", "IOC": "i", "FOK": "f"}, "margin_mode": {"isolated": "i", "cross": "c"},
          "trigger_type": {"mark": "m", "last": "l", "index": "x"},
-         "on_unsupported": {"reject": "r", "skip": "s"}, "sl_mode": {"reduce_only": "r", "close_position": "c"}}
+         "on_unsupported": {"reject": "r", "skip": "s"}, "sl_mode": {"reduce_only": "r", "close_position": "c"},
+         "halt_reason": {"daily_loss": "l", "daily_trades": "t", "manual": "m"}}
 
 
 def encode(ev):
@@ -501,7 +509,10 @@ def apply_profile(ev, profile):
 # ---------------------------------------------------------------- follower / subaccount guards
 GUARD_KEYS = {"require_stop_loss", "allow_stop_loosening", "allowed_margin_modes", "allowed_trigger_types",
               "allowed_entry_types", "breakeven_after_tp", "max_trailing_pct", "fallback_trailing_pct",
-              "max_entry_deviation_pct"}
+              "max_entry_deviation_pct", "slippage_policy", "slippage_limit_tolerance_pct",
+              "slippage_limit_ttl_s"}
+DEFAULT_SLIPPAGE_PCT = Decimal("0.5")
+DEFAULT_SLIPPAGE_TTL = 300
 
 
 def check_guards(c, where):
@@ -523,6 +534,12 @@ def check_guards(c, where):
                 bad(f"{where}.{k}: mínimo 0.1.")
     if c.get("max_entry_deviation_pct") is not None:
         num(c["max_entry_deviation_pct"], f"{where}.max_entry_deviation_pct", 20)
+    if c.get("slippage_policy") is not None:
+        choice(c["slippage_policy"], f"{where}.slippage_policy", ("skip", "limit"))
+    if c.get("slippage_limit_tolerance_pct") is not None:
+        num(c["slippage_limit_tolerance_pct"], f"{where}.slippage_limit_tolerance_pct", 20, allow_zero=True)
+    if c.get("slippage_limit_ttl_s") is not None:
+        integer(c["slippage_limit_ttl_s"], f"{where}.slippage_limit_ttl_s", 10, 86400)
 
 
 def guard_trailing(tr, g):

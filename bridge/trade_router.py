@@ -2,6 +2,7 @@
 from decimal import Decimal
 import time
 
+from . import copy_control as C
 from . import trade_spec as T
 from .policy import PolicyBlocked, approval_data, audit_actors
 from .security import Blocked, adapter_kind, deny
@@ -27,6 +28,9 @@ def is_stream(cfg, service):
     if not isinstance(cfg, dict):
         return False
     if service in copy_strategies(cfg):
+        return True
+    lead = cfg.get("leader")
+    if isinstance(lead, dict) and isinstance(lead.get("strategies"), dict) and service in lead["strategies"]:
         return True
     subs = cfg.get("subaccounts")
     return any(isinstance(s, dict) and isinstance(s.get("mirror_strategies"), dict) and service in s["mirror_strategies"]
@@ -103,6 +107,9 @@ def _venue(adapter, target, ev=None, ledger=None, who=None):
 
 def _sizing(c, mode_default="risk_pct"):
     mode = c.get("sizing_mode", mode_default)
+    if mode == "mirror_leader":
+        return {"mode": mode, "pct": None, "max_pct": None, "max_risk_pct": c.get("max_risk_pct"),
+                "max_equity_pct": c.get("max_equity_pct")}
     return {"mode": mode, "pct": c.get(mode), "max_pct": c.get("max_" + mode)}
 
 
@@ -144,6 +151,8 @@ def _trader_caps(cfg, sub, target, state):
             if ev.get("action") == "open" and ag.get("max_risk_pct") is not None and sizing.get("mode"):
                 # A mirror strategy can override the percentage carried by the master event.
                 mode = sizing["mode"]
+                if mode == "mirror_leader":
+                    mode = "risk_pct" if ev.get("stop_loss") is not None and ev.get("risk_pct") else "equity_pct"
                 pct = sizing.get("pct")
                 actual = pct if pct is not None else ev.get(mode)
                 effective = {k: v for k, v in ev.items() if k not in ("risk_pct", "equity_pct", "quantity")}
@@ -246,11 +255,112 @@ def check_gap(store, ledger, strategy, ob):
     store.meta(k, rev)
 
 
+def copy_targets(cfg):
+    """(strategy, account, target) of every copied or mirrored strategy."""
+    out = [(s, "follower_self", c.get("target_service")) for s, c in copy_strategies(cfg).items() if isinstance(c, dict)]
+    subs = cfg.get("subaccounts") if isinstance(cfg.get("subaccounts"), dict) else {}
+    for sub_id, sub in subs.items():
+        for s, c in ((sub.get("mirror_strategies") or {}) if isinstance(sub, dict) else {}).items():
+            if isinstance(c, dict):
+                out.append((s, sub_id, c.get("target_service")))
+    return out
+
+
+def _copy_target(cfg, strategy, account):
+    for s, a, t in copy_targets(cfg):
+        if s == strategy and a == account:
+            return t
+    deny("blocked_allowlist", "Esa estrategia no está configurada en esta cuenta.")
+
+
+def run_close_all(cfg, ledger, adapters, strategy, account, clock):
+    """Carry out a pending 'stop and close all'. Retried on every monitor cycle until flat."""
+    store = Store(ledger)
+    st = C.stop_state(store, strategy, account)
+    if not st or not st.get("close_pending"):
+        return []
+    out, left = [], 0
+    targets = {t["target"] for t in store.active(strategy=strategy, account=account)}
+    st["attempt"] = st.get("attempt", 0) + 1
+    C.update_stop(store, strategy, account, st)
+    for target in sorted(targets):
+        rows = store.active(strategy=strategy, account=account, target=target)
+        try:
+            venue = _venue(adapters.get(target), target, {"action": "close", "ref": rows[0]["id"]}, ledger, strategy)
+            eng = TradeEngine(ledger, venue, strategy, account, target, {"_follower": True}, clock=clock)
+            res, n = eng.close_everything(st["attempt"])
+        except (Blocked, TransportError) as e:
+            res, n = [{"decision": "blocked_monitor", "reason": str(e)[:200]}], len(rows)
+        left += n
+        for r in res:
+            r = dict(r)
+            d = r.pop("decision")
+            out.append(ledger.audit(d, service=target, strategy=strategy, action="copy_stop_close",
+                                    request_id=r.get("trade_id"), **r))
+    if not left:
+        st["close_pending"] = False
+        C.update_stop(store, strategy, account, st)
+    return out
+
+
+def stop_copying(cfg, ledger, adapters, strategy, mode, clock=time.time, account="follower_self"):
+    target = _copy_target(cfg, strategy, account)
+    st = C.set_stop(Store(ledger), strategy, account, mode, clock())
+    out = [ledger.audit("copy_stopped", service=target, strategy=strategy, action="copy_stop",
+                        reason="Copia detenida: " + ("se cierran todas las posiciones copiadas." if mode == "close_all"
+                                                     else "sin entradas nuevas; las abiertas se siguen gestionando."))]
+    if adapters is not None:
+        out += run_close_all(cfg, ledger, adapters, strategy, account, clock)
+    return out
+
+
+def resume_copying(cfg, ledger, strategy, account="follower_self"):
+    target = _copy_target(cfg, strategy, account)
+    C.clear_stop(Store(ledger), strategy, account)
+    return [ledger.audit("copy_resumed", service=target, strategy=strategy, action="copy_resume",
+                         reason="Copia reanudada manualmente.")]
+
+
+def missed_events(source, ledger, strategy, state, slots):
+    """Older events kept in the leader's history ring, oldest first, when revisions were skipped."""
+    if not slots or not isinstance(state, dict) or type(state.get("revision")) is not int:
+        return []
+    last = Store(ledger).meta("rev:" + strategy)
+    rev = state["revision"]
+    if last is None or rev <= int(last) + 1:
+        return []
+    reader = getattr(source, "read_key", None) or source.read
+    out = []
+    from .policy import ApprovedState
+    for r in range(max(int(last) + 1, rev - slots + 1), rev):
+        key = history_key(strategy, r, slots)
+        try:
+            old = reader(key)
+        except (Blocked, TransportError):
+            continue
+        if (isinstance(old, ApprovedState) and old.get("revision") == r and old.get("service") == key
+                and isinstance(old.get("outbox"), dict) and old["outbox"].get("service") == key):
+            # HEL stamps the slot's own name; provenance stays the one hifas recorded for the slot.
+            fixed = ApprovedState(old)
+            fixed.update(service=strategy, outbox={**old["outbox"], "service": strategy})
+            fixed.approval, fixed.published_at, fixed.publication_error = old.approval, old.published_at, old.publication_error
+            out.append(fixed)
+    return out
+
+
+def history_key(strategy, rev, slots):
+    return f"{strategy}__h{rev % slots}"
+
+
 def monitor_all(cfg, ledger, adapters, clock):
     if not ledger.db.execute("SELECT 1 FROM sqlite_master WHERE name='trades'").fetchone():
         return []
-    trades = Store(ledger).active()
-    seen, out = set(), []
+    out = []
+    store = Store(ledger)
+    for strategy, account, _ in copy_targets(cfg):
+        out += run_close_all(cfg, ledger, adapters, strategy, account, clock)
+    trades = store.active()
+    seen = set()
     for t in trades:
         key = (t["strategy"], t["account"], t["target"])
         if key in seen:

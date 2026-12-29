@@ -69,7 +69,7 @@ class HifasSource:
             headers={"Authorization": "Bearer " + self._key},
             body=body))
 
-    def _read_bridge(self, service=None):
+    def _read_bridge(self, service=None, side=False):
         org = self.cfg.get("organization_id")
         if not org:
             deny("blocked_allowlist", "El token de lectura requiere una organización fijada.")
@@ -77,7 +77,8 @@ class HifasSource:
             deny("blocked_allowlist", "La organización no está en la lista local de organizaciones permitidas.")
         path = "/v1/bridge/read"
         if service is not None:
-            check_service(self.cfg, service)
+            if not side:
+                check_service(self.cfg, service)
             path += "?service=" + service
         data = self._call("GET", path)
         if not isinstance(data, dict):
@@ -151,6 +152,69 @@ class HifasSource:
             deny("blocked_allowlist", "El agente no es miembro activo de la organización fijada.")
         self._has_slot = isinstance(inputs, dict) and "slot" in inputs and out_v5(spec)
         return uses_input
+
+    def can_write(self):
+        return not self._is_reader()
+
+    def _verify_cached(self):
+        import time
+        hit = getattr(self, "_verified", None)
+        if hit and time.time() - hit[0] < 300:
+            return hit[1]
+        uses = self.verify()
+        self._verified = (time.time(), uses)
+        return uses
+
+    def _side_inputs(self, key):
+        import re
+        if not isinstance(key, str) or not re.fullmatch(r"servicio_[a-z0-9_]{1,31}", key):
+            deny("blocked_allowlist", "Clave HEL no válida.")
+        if not self.cfg.get("organization_id"):
+            deny("blocked_allowlist", "Se requiere una organización fijada.")
+        uses_input = self._verify_cached()
+        if not getattr(self, "_has_slot", False):
+            deny("blocked_allowlist", "Esta función requiere la herramienta HEL 5.0.0.")
+        inputs = {"service": key, "slot": key}
+        if uses_input:
+            inputs["org"] = self.cfg["organization_id"]
+        return inputs
+
+    def _run(self, inputs, writes):
+        data = self._call("POST", f"/v1/places/{self.cfg['place_id']}/use", {"action": "run", "input": inputs})
+        if not isinstance(data, dict) or data.get("ok") is not True:
+            deny("blocked_integrity", "hifas no confirmó la operación.")
+        out = data.get("output")
+        check_pin(self.cfg, data.get("place_id"), out)
+        if data.get("fee_paid_esporas") != 0 or out.get("state_writes") != writes:
+            deny("blocked_integrity", "Respuesta inesperada de hifas.")
+        result = out.get("result")
+        if (not isinstance(result, dict) or result.get("service") != inputs["service"]
+                or result.get("organization_id") != self.cfg["organization_id"]):
+            deny("blocked_integrity", "Resultado de HEL inesperado.")
+        return out, result
+
+    def read_key(self, key):
+        """Read a side key (history, statistics, attestations)."""
+        import re
+        if self._is_reader():
+            if not isinstance(key, str) or not re.fullmatch(r"servicio_[a-z0-9_]{1,31}", key):
+                deny("blocked_allowlist", "Clave HEL no válida.")
+            entry = self._read_bridge(key, side=True)["state"].get(key)
+            return attach_approval(entry["value"], entry) if isinstance(entry, dict) and "value" in entry else None
+        out, result = self._run({**self._side_inputs(key), "mode": "outbox"}, 0)
+        return attach_approval(result.get("current_state"), out)
+
+    def write_key(self, key, request_id, record, revision, slot=None):
+        """Publish one record with mode=execute. Needs the agent's own key, never a reader token."""
+        if self._is_reader():
+            deny("blocked_credentials", "Publicar en hifas requiere la clave del agente; el token hbr_ es de solo lectura.")
+        if not isinstance(record, str) or not 0 < len(record) <= 200:
+            deny("blocked_sanitizer", "El registro para HEL debe tener entre 1 y 200 caracteres.")
+        inputs = {**self._side_inputs(key), "mode": "execute", "objective": "crear", "record": record,
+                  "request_id": request_id, "revision": int(revision)}
+        if slot:
+            inputs["slot"] = slot
+        self._run(inputs, 1)
 
     def read(self, service):
         check_service(self.cfg, service)

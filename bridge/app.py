@@ -43,7 +43,7 @@ CONFIG_KEYS = {
     "packaged", "agent_id", "organization_id", "place_id", "tool_id", "tool_version",
     "definition_hash", "allowed_agents", "allowed_organizations", "services",
     "max_writes_per_minute", "max_writes_per_hour", "watch_interval", "service_policies",
-    "owner_agent_id", "subaccounts", "rate_limit_scope", "copy_trading", "trading_profiles",
+    "owner_agent_id", "subaccounts", "rate_limit_scope", "copy_trading", "trading_profiles", "leader",
 } | {f for fields in SERVICE_FIELDS.values() for f in fields} | {"service_adapters"}
 
 SECRET_ENVS = set(SECRETS.values()) | {READER_ENV}
@@ -204,6 +204,7 @@ class App:
         self.watch_cancel = threading.Event()
         self.watch_mode = None
         self.last_result = None
+        self.leader_rt = None
 
     # ---------- almacenamiento ----------
     def read_local_env(self):
@@ -637,6 +638,161 @@ class App:
         caps = {k: {a: list(b) if isinstance(b, tuple) else b for a, b in v.items()} for k, v in CAPS.items()}
         return self.redact({"trades": rows, "capabilities": caps})
 
+    # ---------- control de copia y modo líder ----------
+    def _exchange_adapters(self, cfg, ledger=None):
+        from .binance import BinanceAdapter
+        from .exchanges import adapter_class
+        env, stop, out = DynamicEnv(self), str(self.stop_file), {}
+        for service in cfg.get("services", []):
+            kind = cfg.get("service_adapters", {}).get(service, {}).get("adapter")
+            cls = BinanceAdapter if kind == "binance_spot" else \
+                adapter_class(kind) if kind in ("binance_futures", "kraken_spot", "kraken_futures") else None
+            if cls:
+                out[service] = cls(cfg, service, env_path=self.env_path, env=env, live=True, stop_file=stop, ledger=ledger)
+        return out
+
+    def copy_overview(self):
+        import time
+        from . import copy_control as C
+        from .leader import leader_strategies
+        from .leader_runtime import open_hub
+        from .signals import load_keys
+        from .trade_router import copy_targets
+        cfg = self.executable(self.load_config())
+        targets, leads = copy_targets(cfg), leader_strategies(cfg)
+        if not targets and not leads:
+            return {"copies": [], "leader": {}, "leader_running": False}
+        keys = load_keys(self.runtime)
+        rt = self.leader_rt
+        with open_hub(self.runtime, cfg, None) as hub:
+            copies = [{"strategy": s, "account": a, "target": t, "stopped": C.stop_state(hub.store, s, a),
+                       "halted": C.halt_state(hub.store, s, a, time.time()),
+                       "open": len(hub.store.active(strategy=s, account=a))} for s, a, t in targets]
+            leader = hub.status()
+        for s, row in leader.items():
+            row["transport"] = rt.transports.get(s) if rt else None
+            row["keys_set"] = [ch for ch in row["signals"] if f"{ch}:{s}" in keys]
+        return self.redact({"copies": copies, "leader": leader, "leader_running": bool(rt and rt.running())})
+
+    def copy_control(self, data):
+        from .trade_router import resume_copying, stop_copying
+        if set(data) - {"strategy", "account", "action", "mode"} or not all(isinstance(v, str) for v in data.values()):
+            deny("blocked_allowlist", "Solicitud de control de copia no válida.")
+        cfg = self.executable(self.load_config())
+        s, a, action, mode = data.get("strategy"), data.get("account", "follower_self"), data.get("action"), data.get("mode")
+        ledger = Ledger(self.runtime, "live", cfg)
+        try:
+            if action == "resume":
+                return {"ok": True, "results": resume_copying(cfg, ledger, s, a)}
+            if action != "stop":
+                deny("blocked_allowlist", "Acción no válida.")
+            # The stop itself never waits for a running cycle.
+            results = stop_copying(cfg, ledger, None, s, mode, account=a)
+            if mode == "close_all" and not self.blocked_reason(True):
+                from .trade_router import run_close_all
+                import time
+                try:
+                    with self.cycle_lock(), ledger.lock():
+                        results += run_close_all(cfg, ledger, self._exchange_adapters(cfg, ledger), s, a, time.time)
+                except Blocked:
+                    pass  # the next monitoring cycle carries it out
+            return {"ok": True, "results": results}
+        finally:
+            ledger.close()
+
+    def save_leader(self, payload):
+        if payload is not None and not isinstance(payload, dict):
+            deny("blocked_allowlist", "Datos de líder no válidos.")
+        with self.mutex:
+            cfg = self.load_config()
+            new = copy.deepcopy(cfg)
+            new.pop("leader", None)
+            if payload is not None:
+                new["leader"] = payload
+            self._save_streams(cfg, new)
+
+    def leader_control(self, data):
+        from .leader import LOCK, leader_strategies
+        from .leader_runtime import open_hub
+        from .signals import rotate_key
+        from .stats import summarize
+        cfg = self.executable(self.load_config())
+        s, action = data.get("strategy"), data.get("action")
+        c = leader_strategies(cfg).get(s) if isinstance(s, str) else None
+        if c is None:
+            deny("blocked_allowlist", "Estrategia de líder desconocida.")
+        if action == "rotate_key":
+            if data.get("channel") not in c.get("signals", []):
+                deny("blocked_allowlist", "Ese canal de señales no está habilitado.")
+            with self.mutex:
+                return {"ok": True, "key": rotate_key(self.runtime, s, data["channel"])}
+        with open_hub(self.runtime, cfg, None) as hub, LOCK:
+            if action == "halt":
+                hub.halt(s)
+            elif action == "resume":
+                hub.resume(s)
+            elif action == "stats":
+                if not c.get("stats_key"):
+                    deny("blocked_allowlist", "Configura stats_key para llevar estadísticas.")
+                b = hub.chain(s).bundle()
+                return {"ok": True, "bundle": b, "stats": summarize(b["entries"])}
+            else:
+                deny("blocked_allowlist", "Acción no válida.")
+        if self.leader_rt:
+            self.leader_rt.wake.set()
+        return {"ok": True}
+
+    def verify_stats(self, data):
+        import time
+        from . import stats as S
+        from .copy_trade import check_side_key
+        from .trade_router import copy_strategies
+        cfg = self.executable(self.load_config())
+        b, keys = data.get("bundle"), data.get("attest_keys") or []
+        if not isinstance(b, dict) or not isinstance(keys, list) or len(keys) > 30:
+            deny("blocked_allowlist", "Historial de estadísticas no válido.")
+        s = b.get("strategy")
+        c = copy_strategies(cfg).get(s) if isinstance(s, str) else None
+        heads, att, seen = None, None, None
+        if c:
+            leader = cfg["copy_trading"].get("leader_agent_id")
+            if b.get("leader") != leader:
+                deny("blocked_untrusted_leader", "El historial no pertenece al líder configurado.")
+            for k in keys:
+                check_side_key(cfg, k, "attest_keys")
+            ledger = Ledger(self.runtime, "live", cfg)
+            try:
+                if c.get("stats_key") or keys:
+                    source = HifasSource(cfg, load_agent_key(DynamicEnv(self)), self.transport)
+                    if c.get("stats_key"):
+                        S.observe_head(ledger, s, leader, S.read_key(source, c["stats_key"]), time.time())
+                    att = S.collect_attestations(source, keys, ledger, s)
+                heads, seen = S.witnessed(ledger, s), S.seen_opens(ledger, s)
+            finally:
+                ledger.close()
+        return S.verify_bundle(b, heads, att, seen)
+
+    def _start_leader(self, cancel):
+        from .leader import leader_strategies
+        from .leader_runtime import LeaderRuntime
+        from .trade_venues import venue_for
+        try:
+            cfg = self.executable(self.load_config())
+        except Blocked:
+            return None
+        if not leader_strategies(cfg):
+            return None
+        try:
+            validate_config(cfg)
+            source = HifasSource(cfg, load_agent_key(DynamicEnv(self)), self.transport)
+            venues = {s: venue_for(a) for s, a in self._exchange_adapters(cfg).items()}
+            self.leader_rt = LeaderRuntime(self.runtime, cfg, source, venues,
+                                           lambda: not cancel.is_set() and not self.blocked_reason(True)).start()
+            return self.leader_rt
+        except Blocked as e:
+            append_startup_audit(self.runtime, "live", e.decision, e.reason)
+            return None
+
     def hifas_acl_export(self):
         from .subaccounts import export_hifas_acl
         with self.mutex:
@@ -1015,6 +1171,15 @@ class App:
         cancel = threading.Event() if cancel is None else cancel
         wait = cancel.wait if wait is None else wait
         log = (lambda message: None) if log is None else log
+        leader = self._start_leader(cancel) if live and not self.blocked_reason(True) else None
+        try:
+            return self._watch_loop(live, interval, max_cycles, cancel, wait, log)
+        finally:
+            if leader:
+                leader.stop()
+                self.leader_rt = None
+
+    def _watch_loop(self, live, interval, max_cycles, cancel, wait, log):
         cycles = 0
         results = []
         while not cancel.is_set():

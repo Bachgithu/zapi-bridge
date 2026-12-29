@@ -108,6 +108,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"config": self.server.app.example()})
             if path == "/api/hifas-acl-export":
                 return self._send(200, self.server.app.hifas_acl_export())
+            if path == "/api/copy-control":
+                return self._send(200, self.server.app.copy_overview())
             if path == "/api/trades":
                 return self._send(200, self.server.app.trades())
             return self._send(404, {"error": "No encontrado."})
@@ -229,6 +231,17 @@ class Handler(BaseHTTPRequestHandler):
                     deny("blocked_allowlist", "Solicitud de perfiles no válida.")
                 app.save_trading_profiles(data["trading_profiles"])
                 result = {"ok": True}
+            elif path == "/api/copy-control":
+                result = app.copy_control(data)
+            elif path == "/api/leader":
+                if set(data) != {"leader"}:
+                    deny("blocked_allowlist", "Solicitud de líder no válida.")
+                app.save_leader(data["leader"])
+                result = {"ok": True}
+            elif path == "/api/leader/control":
+                result = app.leader_control(data)
+            elif path == "/api/stats/verify":
+                result = app.verify_stats(data)
             elif path == "/api/trades/compose":
                 result = app.compose_trade(data)
             elif path == "/api/telegram/detect":

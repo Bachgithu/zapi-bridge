@@ -29,6 +29,9 @@ def strategy_keys(cfg):
     ct = cfg.get("copy_trading") if isinstance(cfg, dict) else None
     if isinstance(ct, dict) and isinstance(ct.get("strategies"), dict):
         keys += list(ct["strategies"])
+    lead = cfg.get("leader") if isinstance(cfg, dict) else None
+    if isinstance(lead, dict) and isinstance(lead.get("strategies"), dict):
+        keys += list(lead["strategies"])
     subs = cfg.get("subaccounts") if isinstance(cfg, dict) else None
     for sub in (subs.values() if isinstance(subs, dict) else ()):
         if isinstance(sub, dict) and isinstance(sub.get("mirror_strategies"), dict):
@@ -236,6 +239,10 @@ def validate_config(cfg):
     if "copy_trading" in cfg:
         from .copy_trade import validate_copy_trading
         validate_copy_trading(cfg)
+
+    if "leader" in cfg:
+        from .leader import validate_leader
+        validate_leader(cfg)
 
     if "servicio_webhook" in services:
         from .webhook import validate_webhook_config

@@ -8,6 +8,7 @@ import json
 import time
 from decimal import Decimal
 
+from . import copy_control as C
 from . import trade_spec as T
 from .trade_spec import D0, HUNDRED, bad, txt
 from .trade_venues import CONDITIONAL, D, Rejected
@@ -300,10 +301,24 @@ class TradeEngine:
     def _size(self, spec, entry, f):
         step, tick = Decimal(f["step_size"]), Decimal(f["tick_size"])
         mode = self.sizing.get("mode")
-        if mode is None:
+        cap = self.sizing.get("max_pct")
+        pct = self.sizing.get("pct")
+        mirror = mode == "mirror_leader"
+        if mirror:
+            # Use exactly the fraction the leader published; local fixed percentages never apply.
+            pct = None
+            if spec.get("stop_loss") is not None and spec.get("risk_pct"):
+                mode, cap = "risk_pct", self.sizing.get("max_risk_pct")
+            elif spec.get("equity_pct"):
+                mode, cap = "equity_pct", self.sizing.get("max_equity_pct")
+            else:
+                bad("mirror_leader: la orden del líder no trae su tamaño (risk_pct con stop_loss, o equity_pct).")
+        elif mode is None:
             mode = "fixed" if spec.get("quantity") else "risk_pct" if spec.get("risk_pct") else \
                 "equity_pct" if spec.get("equity_pct") else None
         meta = {"mode": mode}
+        if mirror:
+            meta["sizing"] = "mirror_leader"
         if mode is None:
             bad("Indica quantity, risk_pct o equity_pct.")
         if mode != "fixed" and spec.get("quantity"):
@@ -314,11 +329,9 @@ class TradeEngine:
             eq = self.v.equity(spec["symbol"])
             if eq <= 0:
                 bad("Capital (equity) no disponible.")
-            pct = self.sizing.get("pct")
             pct = Decimal(str(pct)) if pct is not None else D(spec.get(mode))
             if pct <= 0:
                 bad(f"Falta {mode} en la orden maestra o en la configuración local.")
-            cap = self.sizing.get("max_pct")
             if cap is not None and pct > Decimal(str(cap)):
                 self._cap_error("risk", "blocked_risk", f"{mode} {txt(pct)}% supera el tope del seguidor ({cap}%).")
             meta.update({mode: float(pct), "equity": txt(eq)})
@@ -344,7 +357,7 @@ class TradeEngine:
             risk = qty * abs(entry - sl)
             meta["risk_usdt"] = txt(risk)
             mx = self.caps.get("max_risk_pct")
-            if mx is not None and (mode != "risk_pct" or self.sizing.get("max_pct") is None):
+            if mx is not None and (mode != "risk_pct" or cap is None):
                 eq = D(meta.get("equity")) or self.v.equity(spec["symbol"])
                 if risk > eq * Decimal(str(mx)) / HUNDRED:
                     self._cap_error("risk", "blocked_risk", f"El riesgo implícito supera el tope ({mx}%).")
@@ -365,6 +378,13 @@ class TradeEngine:
     def execute(self, req, ev, profile=None, trader=None):
         self.req, self.notes = req, []
         self.v.notes = []
+        if ev["action"] in T.CONTROL_ACTIONS:
+            if self.account == "direct":
+                deny("blocked_unsupported", f"{ev['action']} solo aplica a estrategias copiadas o espejadas.")
+            if ev["action"] == "resume" and self.caps.get("trader_event"):  # a halt only removes exposure
+                self.caps["trader_event"](ev, self.sizing)
+            return getattr(self, "_do_" + ev["action"])(ev)
+        C.gate(self.store, self.strategy, self.account, ev["action"], self.clock())
         if self.caps.get("trader_event"):
             checked = T.apply_profile(ev, profile) if ev["action"] == "open" else ev
             self.caps["trader_event"](checked, self.sizing)
@@ -379,6 +399,59 @@ class TradeEngine:
             out["notes"] = notes
             out["reason"] = "; ".join(([out["reason"]] if out.get("reason") else []) + notes)[:600]
         return out
+
+    def _do_halt(self, ev):
+        now = self.clock()
+        if ev["until"] <= now:
+            return {"decision": "skipped_halt_expired", "reason": "La pausa del líder ya terminó."}
+        until = min(ev["until"], int(now) + 7 * 86400)
+        C.set_halt(self.store, self.strategy, self.account, until, ev.get("halt_reason"))
+        return {"decision": "copy_halted", "reason": f"El líder detuvo nuevas entradas ({ev.get('halt_reason', 'manual')}); "
+                "las operaciones abiertas siguen gestionándose."}
+
+    def _do_resume(self, ev):
+        self._check_expiry(ev)
+        C.clear_halt(self.store, self.strategy, self.account)
+        return {"decision": "copy_resumed", "reason": "El líder reanudó la estrategia."}
+
+    def close_everything(self, attempt):
+        """Close every copied trade of this strategy on this account. Returns (results, remaining)."""
+        out = []
+        for t in self.store.active(strategy=self.strategy, account=self.account, target=self.target):
+            try:
+                r = self.execute(f"{t['id'][:30]}~x{attempt}", {"action": "close", "ref": t["id"], "close_pct": "100"})
+            except (Blocked, TransportError, Rejected) as e:
+                r = {"decision": getattr(e, "decision", "blocked_monitor"), "reason": str(e)[:200]}
+            r["trade_id"] = t["id"]
+            out.append(r)
+        return out, len(self.store.active(strategy=self.strategy, account=self.account, target=self.target))
+
+    def _slippage(self, spec, live, tick):
+        """Returns (entry, expiry_of_converted_limit)."""
+        ref = D(spec.get("entry_price"))
+        follower = bool(self.g.get("_follower"))
+        dev = Decimal(str(self.g.get("max_entry_deviation_pct") or (T.DEFAULT_SLIPPAGE_PCT if follower else 1)))
+        if not ref:
+            return live, None
+        moved = abs(live - ref) / ref * 100
+        if moved <= dev:
+            return live, None
+        shown = txt(moved.quantize(Decimal("0.01")))
+        why = f"Deslizamiento: el precio actual {txt(T.floor_tick(live, tick))} se aleja {shown}% del precio del líder {txt(ref)} (máximo {txt(dev)}%)"
+        if str(self.g.get("slippage_policy") or "skip").lower() != "limit":
+            deny("blocked_price_deviation", why + "; entrada omitida.")
+        allowed = self.g.get("allowed_entry_types")
+        if allowed and "LIMIT" not in allowed:
+            deny("blocked_price_deviation", why + "; entrada omitida porque las órdenes LIMIT no están permitidas localmente.")
+        tol = Decimal(str(self.g.get("slippage_limit_tolerance_pct") or 0)) / 100
+        side = spec["side"]
+        entry = T.entry_round(ref * (1 + tol) if side == "BUY" else ref * (1 - tol), side, tick)
+        ttl = int(self.g.get("slippage_limit_ttl_s") or T.DEFAULT_SLIPPAGE_TTL)
+        spec.update(type="LIMIT", price=txt(entry), time_in_force="GTC")
+        spec.pop("post_only", None)
+        self._check_limits(spec)
+        self.notes.append(why + f"; convertida en LIMIT a {txt(entry)} válida {ttl} s")
+        return entry, self.clock() + ttl
 
     def _check_expiry(self, ev):
         if ev.get("action") == "open" and not ev.get("expires_at"):
@@ -411,6 +484,8 @@ class TradeEngine:
     def _do_open(self, ev, profile, trader):
         if self.store.get(self.strategy, self.req, self.account):
             deny("blocked_replay", "Esta operación ya fue procesada.")
+        if self.sizing.get("mode") == "mirror_leader" and profile and "risk_pct" in profile:
+            profile = {k: v for k, v in profile.items() if k != "risk_pct"}
         spec = T.apply_profile(ev, profile)
         self._check_limits(spec)
         self.notes += T.apply_guards(spec, self.g, self.market)
@@ -420,14 +495,11 @@ class TradeEngine:
         f = self.v.filters(sym)
         caps, tick = self.v.caps_for(f), Decimal(f["tick_size"])
         live = self.v.price(sym)
+        entry_deadline = None
         if spec["type"] == "LIMIT":
             entry = T.entry_round(spec["price"], side, tick)
         else:
-            ref = D(spec.get("entry_price"))
-            dev = Decimal(str(self.g.get("max_entry_deviation_pct") or 1))
-            if ref and abs(live - ref) / ref * 100 > dev:
-                deny("blocked_price_deviation", f"El precio actual {txt(T.floor_tick(live, tick))} se aleja más de {txt(dev)}% del precio del líder.")
-            entry = live
+            entry, entry_deadline = self._slippage(spec, live, tick)
         sl, tps = self._levels(side, entry, spec.get("stop_loss"), spec.get("take_profits") or [], tick)
         self._check_caps(spec, caps, entry)
         allowed = self.g.get("allowed_trigger_types")
@@ -460,7 +532,9 @@ class TradeEngine:
              "entry": txt(entry), "qty": txt(qty), "remaining": "0", "sl": sl, "max_risk_dist": None,
              "tps": tps, "hits": [], "split_total": txt(min(HUNDRED, sum((D(x["w"]) for x in tps), D0))),
              "spec": spec, "f": {k: v for k, v in f.items() if k != "caps"}, "caps": caps, "orders": [],
-             "max_risk": meta.get("risk_usdt"), "budget": budget}
+             "max_risk": meta.get("risk_usdt"), "budget": budget, "sl0": sl}
+        if entry_deadline:
+            t["entry_deadline"] = entry_deadline
         self.store.save(t)
         try:
             o = self._entry_order(t)
@@ -936,11 +1010,57 @@ class TradeEngine:
         self.store.save(t)
         return self._result(t, "applied")
 
+    def _mirrored_tp(self, t, level):
+        """The leader's take profit at 'level' filled. Never take the same profit twice."""
+        level = T.tp_round(level, t["side"], self._tick(t))
+
+        def near(o):
+            px = D(o.get("tp") if o["kind"] == "oco" else o.get("stop"))
+            return o.get("tp_index") and (o["kind"] in ("take_profit", "oco")) and px and abs(px - level) / level <= Decimal("0.001")
+
+        mine = [o for o in t["orders"] if near(o)]
+        if any(o["tp_index"] in t["hits"] for o in mine):
+            return self._result(t, "skipped_tp_already_hit", reason=f"El take profit en {txt(level)} ya se ejecutó en esta cuenta.")
+        live = [o for o in mine if o["state"] == "open"]
+        if live:
+            idx = live[0]["tp_index"]
+            gone = next((x for x in t["tps"] if x["i"] == idx), None)
+            if gone:
+                rest = [x for x in t["tps"] if x["i"] != idx]
+                wsum = sum((D(x["w"]) for x in t["tps"]), D0)
+                share = D(t["split_total"]) * D(gone["w"]) / wsum
+                left = HUNDRED - share
+                t["split_total"] = txt(min(HUNDRED, (D(t["split_total"]) - share) * 100 / left)) if rest and left > 0 else "0"
+                t["tps"] = rest
+                t["hits"].append(idx)
+                self.store.save(t)
+        return None
+
     def _do_close(self, ev):
         t = self._target(ev)
         if ev.get("side") and ev["side"] != T.opposite(t["side"]):
             bad(f"Para cerrar esta operación el lado debe ser {T.opposite(t['side'])}.")
         pct = D(ev["close_pct"])
+        if ev.get("price") and self.g.get("_follower") and t["status"] == "open" and pct < HUNDRED:
+            before = {k: t[k] for k in ("tps", "split_total")} | {"hits": list(t["hits"])}
+            done = self._mirrored_tp(t, D(ev["price"]))
+            if done:
+                return done
+            try:
+                r = self._close(t, pct)
+            except Blocked:
+                t.update(before)
+                self.store.save(t)
+                raise
+            if r.get("decision") == "blocked_exchange_rejected":
+                t.update(before)
+                self.store.save(t)
+                if self.market == "spot":
+                    return self._rebuild_spot(t, before, {"take_profits": [{"price": x["price"], "pct": x["w"]} for x in before["tps"]]}) or r
+            return r
+        return self._close(t, pct)
+
+    def _close(self, t, pct):
         if t["status"] == "pending":
             if pct < HUNDRED:
                 deny("skipped_no_position", "La entrada sigue pendiente; no hay posición que cerrar parcialmente.")
@@ -1057,6 +1177,13 @@ class TradeEngine:
                 self.store.save(t)
                 return self._result(t, "trade_cancelled", reason="La entrada incierta no existe en el exchange.")
         if before in ("pending", "uncertain") and entries and entries[-1]["state"] == "open" and not D(t.get("filled")):
+            if t.get("entry_deadline") and self.clock() >= t["entry_deadline"]:
+                o = self._cancel(t, entries[-1])
+                if D(t["remaining"]) > 0:
+                    return self._settle_entry(t, o)
+                t["status"] = "cancelled"
+                self.store.save(t)
+                return self._result(t, "trade_cancelled", reason="La entrada límite por deslizamiento venció sin ejecutarse.")
             t["status"] = "pending"
             self.store.save(t)
             return None
