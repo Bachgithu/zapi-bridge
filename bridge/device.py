@@ -27,7 +27,7 @@ ERRORS = {
     "device_signature_invalid": "La firma de este dispositivo no corresponde al token. Si moviste el puente, vuelve a vincularlo con: " + LINK + " --replace",
     "device_timestamp_expired": "La hora de este equipo difiere más de 60 s de la de hifas. Sincroniza el reloj (NTP)",
     "device_nonce_replayed": "hifas rechazó una petición firmada repetida. Inténtalo de nuevo",
-    "follow_suspended": "hifas suspendió este seguimiento por posible uso compartido del token. Un administrador lo revisará. No copies runtime/ a otro equipo",
+    "follow_suspended": "hifas suspendió este seguimiento por un acceso desde un país restringido o posible uso compartido del token. El administrador de la organización lo revisará",
     "device_mismatch": "Este seguimiento ya está vinculado a otro dispositivo. Para reemplazarlo repite con --replace (revoca el anterior y cuenta para el límite de cambios)",
     "device_rotation_limit": "Se alcanzó el límite de cambios de dispositivo de los últimos 30 días",
     "follow_request_not_found": "No existe ese seguimiento para esta clave de agente",
