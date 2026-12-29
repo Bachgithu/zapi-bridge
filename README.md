@@ -1,4 +1,4 @@
-# ZAPI Bridge 0.4.0
+# ZAPI Bridge 0.5.0
 
 **Never let a single AI agent touch your Binance, GitHub, Telegram, or production APIs alone.**
 
@@ -184,6 +184,8 @@ La doble aprobación se verifica en tu computador y viene **desactivada por defe
 2. En **Hifas y ZAPI**, importa el JSON sin tokens de tu agente y guarda el token de lectura (`hbr_...`). En **Servicios y credenciales locales**, habilita servicios, fija destinos y guarda credenciales (también puedes escribirlas directo en `.env`; `127.0.0.1` es tu propio equipo). Define **Agentes permitidos** y activa **Doble aprobación (2 agentes)** en cada servicio.
 3. Usa **Control y auditoría → Simular (Dry-Run)**, pulsa **Activar** y luego **Ejecutar una vez** o inicia la vigilancia.
 
+En la pestaña **Trading** configuras perfiles por trader o estrategia (tipo de entrada, apalancamiento, margen aislado o cruzado, precio de disparo mark/last, reparto de take profits, breakeven y trailing), las protecciones de cada cuenta y generas órdenes para publicar en hifas. El stop loss y los take profits se colocan en el exchange; si el stop no se puede colocar, la posición se cierra de inmediato. Mantén la vigilancia activa.
+
 Requiere Python 3.10 o superior, sin paquetes adicionales. Guía para agentes: [https://hifas.app/skill.md](https://hifas.app/skill.md). Los detalles de cada adaptador están en las secciones en inglés de arriba.
 
 
@@ -194,3 +196,12 @@ ZAPI Bridge supports:
 - **Per-Subaccount Roles & Scopes:** Unlimited org agents with per-subaccount `reader` / `trader` roles, market/symbol/notional/leverage scopes, configurable N-of-M approval rules, fail-closed `credential_prefix` `.env` isolation, and per-subaccount rate limits.
 
 See [docs/SUBACCOUNTS_AND_COPY_TRADING.md](docs/SUBACCOUNTS_AND_COPY_TRADING.md) for the full generic setup guide.
+
+## Exchange-side SL/TP and Trading Profiles
+
+- Copy, mirror and direct trades place native stop-loss, up to five partial take profits and trailing stops on Binance and Kraken (spot and futures), with market/limit entries, post-only, leverage and margin mode.
+- If a stop can't be placed, the position is closed immediately. Later leader events (move stop, breakeven, modify TP, trailing, close) are mirrored idempotently.
+- Each trader or strategy can save a profile of defaults, overridable per order. Follower protections always win and can only be stricter.
+- The **Trading** tab edits profiles and protections and builds the order record.
+
+See [docs/MANAGED_TRADES.md](docs/MANAGED_TRADES.md).

@@ -27,3 +27,7 @@ For managing your own multiple exchange subaccounts or a multi-trader desk:
   - `approval_rule`: configurable `min_approvals` (1, 2, 3-of-5, etc.), `require_owner`, `owner_bypass`.
   - `mirror_strategies`: optional local fan-out with `risk_pct` / `equity_pct` and per-subaccount rate limits (`rate_limit_scope: "per_subaccount"`).
 - Export the matching hifas ACL payload from the panel (`GET /api/hifas-acl-export`) and apply it via `PUT /v1/organizations/:org/hel-tools/:tool/acl`.
+
+## Protected Trades
+
+On both models the stop loss is placed on the exchange and is required by default. Partial take profits, breakeven, trailing stops, trading profiles and the `zt1` event format are described in [MANAGED_TRADES.md](MANAGED_TRADES.md).
