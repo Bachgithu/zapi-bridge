@@ -19,6 +19,27 @@ ACTIVE = ("pending", "open", "uncertain", "closing")
 ORDER_KEYS = ("xid", "children", "state", "filled", "avg", "fee", "tp_filled", "hit")
 
 
+def entry_expiry(store, strategy, req, ev, now, state=None):
+    """Every new entry expires. Default: 30 minutes after publication, never extended by retries."""
+    if "expires_at" in ev:
+        return T._field("expires_at", ev["expires_at"], "open")
+    from .policy import ApprovedState
+    key = "expiry:" + json.dumps([strategy, req], separators=(",", ":"))
+    saved = store.meta(key)
+    candidates = [int(saved)] if saved is not None else []
+    if isinstance(state, ApprovedState):
+        if state.publication_error:
+            deny("blocked_integrity", "hifas devolvió una fecha de publicación no válida (updated_at).")
+        if state.published_at is not None:
+            candidates.append(T.default_expiry(min(now, state.published_at)))
+    if not candidates:
+        candidates.append(T.default_expiry(now))
+    expiry = min(candidates)
+    if saved is None or expiry != int(saved):
+        store.meta(key, expiry)
+    return expiry
+
+
 class Store:
     def __init__(self, ledger):
         self.db = ledger.db
@@ -344,8 +365,10 @@ class TradeEngine:
     def execute(self, req, ev, profile=None, trader=None):
         self.req, self.notes = req, []
         self.v.notes = []
-        if ev.get("expires_at") and self.clock() > ev["expires_at"]:
-            deny("blocked_expired", "El evento del líder expiró (expires_at).")
+        if ev["action"] == "open":
+            expiry = entry_expiry(self.store, self.strategy, req, ev, self.clock(), getattr(self, "source_state", None))
+            ev = {**ev, "expires_at": expiry}
+        self._check_expiry(ev)
         fn = getattr(self, "_do_" + ev["action"])
         out = fn(ev, profile, trader) if ev["action"] == "open" else fn(ev)
         notes = self.notes + list(self.v.notes)
@@ -353,6 +376,12 @@ class TradeEngine:
             out["notes"] = notes
             out["reason"] = "; ".join(([out["reason"]] if out.get("reason") else []) + notes)[:600]
         return out
+
+    def _check_expiry(self, ev):
+        if ev.get("action") == "open" and not ev.get("expires_at"):
+            deny("blocked_risk", "La entrada nueva requiere expires_at.")
+        if ev.get("expires_at") and self.clock() > ev["expires_at"]:
+            deny("blocked_expired", "El evento del líder expiró (expires_at).")
 
     def _result(self, t, decision, **kw):
         s = summary(t)
@@ -420,6 +449,8 @@ class TradeEngine:
                 self.v.setup_margin(sym, mode, lev)
             except Rejected as e:
                 deny("blocked_margin_setup", f"No se pudo configurar margen/apalancamiento: {e}")
+        # Preparation may have crossed the deadline: never send a late entry.
+        self._check_expiry(spec)
         t = {"strategy": self.strategy, "id": self.req, "account": self.account, "target": self.target,
              "symbol": sym, "side": side, "venue": self.v.env_id() if hasattr(self.v, "env_id") else self.v.kind,
              "status": "uncertain", "simulated": bool(self.v.simulated), "created": self.clock(), "trader": trader,

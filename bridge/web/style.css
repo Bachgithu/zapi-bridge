@@ -161,3 +161,5 @@ td{padding:14px 16px;border-top:1px solid #f0f1f5;color:#344054}
 .tr-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px;margin:12px 0}
 .tr-pick{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
 .tr-item{border-top:1px solid #e5e7eb;padding:10px 0;font-size:13px;overflow-wrap:anywhere}
+
+.limit-risk{margin:12px 0;padding:10px 12px;border:1px solid #e7a45b;border-left:4px solid #b54708;border-radius:8px;background:#fff4e5;color:#7a2e0e;font-size:13px;font-weight:600;line-height:1.45}

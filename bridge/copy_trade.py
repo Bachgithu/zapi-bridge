@@ -217,8 +217,9 @@ class FollowerCopyRunner:
                 try:
                     if ob.get("objective") != "crear":
                         deny("blocked_integrity", "Los eventos maestros deben publicarse con objective=crear.")
+                    R.remember_expiry(self.ledger, strategy_service, request_id, record, self.clock(), state)
                     eng = R.follower_engine(self.cfg, self.ledger, self.adapters, strategy_service, self.clock, record)
-                    out = R.run_event(eng, self.cfg, strategy_service, request_id, record, leader_id)
+                    out = R.run_event(eng, self.cfg, strategy_service, request_id, record, leader_id, state=state)
                 except Blocked as e:
                     out = R.block(e)
                 R.record(self.ledger, strategy_service, request_id, "follower_self", target_service, out, self.clock())

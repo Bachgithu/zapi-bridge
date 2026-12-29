@@ -3,12 +3,14 @@ import asyncio
 import importlib.util
 import json
 import shutil
+import time
 import subprocess
 import tempfile
 import unittest
 
 import test_url_save_ui as U
-from test_managed_trades import OWNER, copy_cfg
+from bridge import trade_spec as T
+from test_managed_trades import OWNER, STRAT, TRADER, copy_cfg
 
 
 @unittest.skipUnless(U.CHROME, "Chrome no disponible")
@@ -102,3 +104,109 @@ class TradingUITests(unittest.TestCase):
             await click('[data-lang="es"]')
             self.assertIn("Perfiles de trading", await text())
         self.run_browser(go)
+
+    def test_limit_risk_disclosure_and_default_expiry(self):
+        app = self.panel.app
+        c = app.load_config()
+        ct = c.pop("copy_trading")
+        c["services"].remove(STRAT)
+        c["watch_interval"] = 10
+        c["trading_profiles"] = {
+            STRAT: {"entry_type": "LIMIT", "trigger_type": "last"},
+            TRADER: {"entry_type": "MARKET", "trigger_type": "last"}}
+        app.save_config(c)
+        app.save_copy_trading(None)
+
+        async def go(cdp):
+            click = lambda sel: cdp.js(f"document.querySelector({json.dumps(sel)}).click()")
+            fill = lambda k, v: self.set_value(cdp, k, v)
+            visible = lambda i: cdp.js(
+                f"(() => {{const n=document.getElementById({json.dumps(i)}); return !!n && n.getClientRects().length>0 && getComputedStyle(n).visibility!=='hidden';}})()")
+            text = lambda i: cdp.js(f"document.getElementById({json.dumps(i)}).textContent")
+            await click('[data-lang="en"]')
+            await click('[data-tab="trading"]')
+            await self.wait_for(cdp, "!!document.getElementById('tr-order-risk')")
+
+            # Follower sees the warning before there is any subscription to save.
+            self.assertIsNone(app.load_config().get("copy_trading"))
+            self.assertTrue(await visible("tr-copy-risk"))
+            self.assertTrue(await cdp.js(
+                "!!(document.getElementById('tr-copy-risk').compareDocumentPosition(document.getElementById('save-copy-trading')) & Node.DOCUMENT_POSITION_FOLLOWING)"))
+
+            await fill("tr-o-type", "MARKET")
+            self.assertFalse(await visible("tr-order-risk"))
+            await fill("tr-o-type", "LIMIT")
+            self.assertTrue(await visible("tr-order-risk"))
+
+            for language, phrase, market in (("en", "without a stop loss for up to 10 s", "Market entries get their SL immediately"),
+                                             ("es", "sin stop loss durante hasta 10 s", "Las entradas de mercado reciben el SL de inmediato")):
+                await click(f'[data-lang="{language}"]')
+                await fill("tr-o-type", "LIMIT")
+                for ident in ("tr-order-risk", "tr-copy-risk", "tr-profile-risk"):
+                    self.assertTrue(await visible(ident), (language, ident))
+                    self.assertIn(phrase, await text(ident))
+                    self.assertIn(market, await text(ident))
+
+            await click('[data-lang="en"]')
+            # Inherited profiles and price-inferred limit orders also warn.
+            await fill("tr-o-type", "")
+            await fill("tr-w-trader", "")
+            self.assertFalse(await visible("tr-order-risk"))
+            await fill("tr-o-price", "99000")
+            self.assertTrue(await visible("tr-order-risk"))
+            await fill("tr-o-price", "")
+            await fill("tr-w-strategy", STRAT)
+            self.assertTrue(await visible("tr-order-risk"))
+            await fill("tr-w-trader", TRADER)
+            self.assertFalse(await visible("tr-order-risk"))
+            await fill("tr-w-trader", "")
+
+            self.assertEqual(await cdp.js("document.getElementById('tr-o-ttl').value"), "30")
+            for k, v in (("tr-o-symbol", "BTCUSDT"), ("tr-o-price", "99000"), ("tr-o-stop_loss", "98000"),
+                         ("tr-o-risk_pct", "1")):
+                await fill(k, v)
+            before = int(time.time())
+            await fill("tr-o-ttl", "")
+            await click("#tr-build")
+            await self.wait_for(cdp, "!!document.getElementById('tr-record')")
+            record = T.parse(await text("tr-record"))
+            self.assertGreaterEqual(record["expires_at"], before + 1800)
+            self.assertLessEqual(record["expires_at"], int(time.time()) + 1800)
+            self.assertTrue(await visible("tr-record-risk"))
+
+            await fill("tr-o-ttl", "0")
+            await click("#tr-build")
+            await asyncio.sleep(0.3)
+            self.assertFalse(await cdp.js("!!document.getElementById('tr-record')"))
+
+            await fill("tr-o-action", "close")
+            self.assertFalse(await visible("tr-order-risk"))
+            await fill("tr-o-action", "modify_entry")
+            self.assertTrue(await visible("tr-order-risk"))
+            await fill("tr-o-action", "open")
+            self.assertEqual(await cdp.js("document.getElementById('tr-o-ttl').value"), "30")
+
+            # Changing the interval updates every warning without losing a draft.
+            await fill("tr-o-type", "LIMIT")
+            await fill("copy-trading-json", json.dumps(ct))
+            await click('[data-tab="control"]')
+            await fill("interval", "60")
+            await self.wait_for(cdp, "document.getElementById('tr-copy-risk').textContent.includes('60 s')")
+            self.assertEqual(app.load_config()["watch_interval"], 60)
+            await click('[data-tab="trading"]')
+            for ident in ("tr-order-risk", "tr-copy-risk", "tr-profile-risk"):
+                self.assertIn("up to 60 s", await text(ident))
+
+            # Importing a follower configuration shows the same disclosure first.
+            await click('[data-tab="hifas"]')
+            self.assertFalse(await visible("import-copy-risk"))
+            await fill("import-json", json.dumps({"copy_trading": ct}))
+            self.assertTrue(await visible("import-copy-risk"))
+            self.assertIn("up to 60 s", await text("import-copy-risk"))
+            await fill("import-json", "{}")
+            self.assertFalse(await visible("import-copy-risk"))
+        self.run_browser(go)
+
+
+if __name__ == "__main__":
+    unittest.main()

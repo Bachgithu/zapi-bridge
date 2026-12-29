@@ -46,6 +46,30 @@ def normalize_policies(policies, custom=()):
 class ApprovedState(dict):
     """Estado leído de hifas con la procedencia autenticada por el servidor."""
     approval = None
+    published_at = None
+    publication_error = False
+
+
+def publication_time(value):
+    """Server timestamp of the hifas state, as Unix seconds."""
+    import math
+    from datetime import datetime
+    try:
+        if type(value) in (int, float):
+            ts = float(value)
+        elif isinstance(value, str) and value:
+            d = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+            if d.tzinfo is None:
+                raise ValueError("timezone required")
+            ts = d.timestamp()
+        else:
+            raise ValueError("no timestamp")
+        if not math.isfinite(ts) or ts <= 0:
+            raise ValueError("invalid timestamp")
+        return ts
+    except (ValueError, OverflowError, OSError):
+        return None
+
 
 def attach_approval(value, metadata):
     if not isinstance(value, dict):
@@ -59,6 +83,9 @@ def attach_approval(value, metadata):
         "confirmed_by": metadata.get("confirmed_by"),
         "approvals": list(dict.fromkeys(a for a in approvals if valid_agent(a))),
     }
+    if metadata.get("updated_at") is not None:
+        out.published_at = publication_time(metadata["updated_at"])
+        out.publication_error = out.published_at is None
     return out
 
 def approval_data(state):

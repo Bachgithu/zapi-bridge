@@ -90,7 +90,7 @@ zt1;c;i=trade_001;c=100
 | `modify_tp` | `t` | expires_at, price, ref, symbol, take_profits, tp_index |
 | `set_trailing` | `r` | expires_at, ref, symbol, trailing |
 
-`move_stop.stop_loss` accepts `breakeven`, computed from each account's own fill. `expires_at` is a Unix timestamp; `modify_tp` with an empty list removes take profits.
+`move_stop.stop_loss` accepts `breakeven`, computed from each account's own fill. `expires_at` is a Unix timestamp, required for every new entry; `modify_tp` with an empty list removes take profits.
 
 | Field | zt1 | Values |
 |---|---|---|
@@ -120,10 +120,28 @@ zt1;c;i=trade_001;c=100
 | `tp_index` | `ti` |  |
 | `profile_defaults` | `pd` | leverage=l, margin_mode=m, trigger_type=w, trailing=t, sl_mode=s, auto_breakeven=b |
 
+## Entry expiry
+
+Every new entry (market or limit) for copy trading, mirroring or direct managed orders must have `expires_at`, a Unix timestamp in seconds. The **Order builder** and `POST /api/trades/compose` write it into every entry record. The default is **30 minutes** from when the record is built; you can choose another future time.
+
+If an agent publishes an entry directly to hifas without `expires_at`, the bridge assigns the 30-minute default from the publication time reported by hifas (`updated_at`). If hifas does not report that time, the bridge counts 30 minutes from when it first read the entry and saves that deadline, so retries and restarts do not extend it. In that fallback case the bridge cannot know how long the entry existed before it first read it; leaders who want to prevent a late follower from entering an old trade should include `expires_at` explicitly.
+
+An expired entry is rejected with `blocked_expired`. The bridge checks again just before sending the entry. Null, zero or negative values cannot disable expiry. Closing, cancelling and protective changes do not get a default expiry, so an open position remains protected.
+
+This deadline limits when the bridge **sends** a new entry to the exchange. A GTC limit order already placed on the exchange follows its time in force and stays there until it fills or is cancelled with `cancel_entry`. Classic plain orders that do not use the trade engine keep their existing behaviour.
+
+## Known risk: limit entries can be without a stop loss
+
+Limit entries are allowed in copy trading, mirroring and direct trading. When a limit entry fills (fully or partially), the position can be **without a stop loss for up to one watch cycle** until ZAPI Bridge detects the fill and places the stop loss on the exchange. The cycle is set by `watch_interval`: **30 seconds by default, 10 seconds minimum**. **Market entries get their stop loss immediately** after they fill. The price can move during this gap and the eventual loss can exceed the planned risk.
+
+The bridge waits `watch_interval` after finishing each cycle, so processing time and exchange latency add to the gap. If the bridge is stopped, paused by the kill switch, or the exchange is unreachable, the gap can be longer. Keep the bridge watching and set a short interval. Each follower's bridge uses its own interval. Followers who do not accept this risk can allow only market entries with `"allowed_entry_types": ["MARKET"]`.
+
+**Riesgo conocido:** las entradas límite están permitidas. Si una entrada límite se ejecuta, la posición puede quedar **sin stop loss durante hasta un ciclo de vigilancia** (`watch_interval`: 30 s por defecto, mínimo 10 s) hasta que el puente coloque el SL. Las entradas de mercado reciben el SL de inmediato. El tiempo puede aumentar por el procesamiento, la latencia del exchange o si el puente está detenido. Cada seguidor puede permitir solo entradas de mercado con `"allowed_entry_types": ["MARKET"]`.
+
 ## Limitations
 
-- Fills, auto-breakeven and cleanup are processed on each watch cycle (minimum 10 s). A filled limit entry is unprotected until the next cycle. Use market entries or keep the bridge watching.
+- Fills, auto-breakeven and cleanup are processed on each watch cycle (30 s by default, minimum 10 s). See [Known risk](#known-risk-limit-entries-can-be-without-a-stop-loss).
 - HEL keeps only the latest event per key. If two events are published between polls the first is missed and `blocked_gap` is logged. Space events out.
-- A newly subscribed follower executes the event currently on the key. Leaders should set `expires_at`.
+- A newly subscribed follower executes the event currently on the key only if it has not expired.
 - One managed trade per service and symbol. Binance Futures needs One-way mode. Spot is long only; on spot a trailing stop replaces the fixed stop.
 - Test mode validates with the exchanges' test endpoints (Kraken Futures only checks credentials) and keeps a paper position that must be closed manually.

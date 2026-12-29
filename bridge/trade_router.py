@@ -1,5 +1,6 @@
 """Connects copy trading, subaccount mirroring and direct subaccount orders to the trade engine."""
 from decimal import Decimal
+import time
 
 from . import trade_spec as T
 from .policy import PolicyBlocked, approval_data, audit_actors
@@ -166,8 +167,16 @@ def direct_engine(cfg, ledger, adapters, service, clock, state=None, ev=None):
     return TradeEngine(ledger, v, service, "direct", service, g, {}, caps, clock, _rate(cfg, ledger, service, clock()))
 
 
-def run_event(eng, cfg, strategy, req, ev, trader, extra_profile=None):
+def remember_expiry(ledger, strategy, req, ev, now, state):
+    from .trade_engine import entry_expiry
+    ev = T.parse(ev)
+    if ev["action"] == "open":
+        entry_expiry(Store(ledger), strategy, req, ev, now, state)
+
+
+def run_event(eng, cfg, strategy, req, ev, trader, extra_profile=None, state=None):
     try:
+        eng.source_state = state
         return eng.execute(req, T.parse(ev),
                            T.profile_for(cfg, strategy, trader, extra_profile), trader)
     except (TransportError, Rejected) as e:
@@ -262,19 +271,25 @@ def sync_direct(bridge, service, state, ob, record_):
     trader = initiator(state)
     try:
         ev = T.parse(record_)
+        remember_expiry(ledger, service, req, ev, bridge.clock(), state)
         out = run_event(direct_engine(cfg, ledger, bridge.adapters, service, bridge.clock, state, ev),
-                        cfg, service, req, ev, trader)
+                        cfg, service, req, ev, trader, state=state)
     except Blocked as e:
         out = block(e)
     record(ledger, service, req, "direct", service, out, bridge.clock())
     return log(ledger, out, service, ob, action="managed_" + record_["action"], **actors)
 
 
-def compose(cfg, payload):
+def compose(cfg, payload, clock=None):
     """Build the record a leader publishes: profile defaults baked in, explicit fields win."""
     if not isinstance(payload, dict) or set(payload) - {"order", "trader", "strategy", "adapter", "bake_profile", "profile"}:
         deny("blocked_allowlist", "Solicitud de composición no válida.")
+    now = (clock or time.time)()
     ev = T.parse(payload.get("order"))
+    if ev["action"] == "open":
+        ev.setdefault("expires_at", T.default_expiry(now))
+        if now > ev["expires_at"]:
+            deny("blocked_expired", "La entrada ya expiró (expires_at).")
     prof = T.profile_for(cfg, payload.get("strategy"), payload.get("trader"))
     if payload.get("profile"):
         prof.update(T.check_profile(payload["profile"]))

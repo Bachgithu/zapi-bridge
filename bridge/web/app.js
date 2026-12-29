@@ -1028,15 +1028,19 @@ $("import-file").addEventListener("change", async e => {
  if (!f) return;
  if (f.size > 60000) return notice(t("fileLarge"), true);
  $("import-json").value = await f.text();
+ trSyncImportRisk();
  e.target.value = "";
 });
 $("load-example").addEventListener("click", () => perform(async () => {
  const r = await api("/api/example");
  $("import-json").value = JSON.stringify(r.config, null, 2);
+ trSyncImportRisk();
 }));
 $("import-btn").addEventListener("click", () => perform(async () => {
+ trSyncImportRisk();
  await api("/api/import", {config:$("import-json").value});
  $("import-json").value = "";
+ trSyncImportRisk();
  dirty = false;
  await refresh(true);
  notice(t("imported"));
@@ -1077,6 +1081,7 @@ $("watch-toggle").addEventListener("change", () => {
 $("interval").addEventListener("change", () => perform(async () => {
  await api("/api/interval", {interval:Number($("interval").value)});
  state.config.watch_interval = Number($("interval").value);
+ trUpdateRiskWarnings();
  notice(t("intervalSaved"));
 }));
 $("audit-filter").addEventListener("change", () => state && renderAudit());
@@ -1181,6 +1186,33 @@ function trStyleOut(o) {
  return o;
 }
 
+function trLimitRiskText() {
+ const n = (state && state.config && state.config.watch_interval) || 30;
+ return L(
+   "Riesgo conocido: una entrada límite ejecutada puede quedar sin stop loss durante hasta " + n + " s (un ciclo de vigilancia), hasta que el puente coloque el SL. Las entradas de mercado reciben el SL de inmediato. Si el puente está detenido o falla, el tiempo puede ser mayor.",
+   "Known risk: a filled limit entry can be without a stop loss for up to " + n + " s (one watch cycle), until the bridge places the SL. Market entries get their SL immediately. If the bridge is stopped or fails, this can take longer.");
+}
+function trLimitRisk(id, prefix) {
+ const n = el("p", {id, class:"limit-risk", role:"note"});
+ n.dataset.prefix = prefix || "";
+ n.textContent = (prefix || "") + trLimitRiskText();
+ return n;
+}
+function trShow(n, on) { n.classList.toggle("hidden", !on); }
+function trUpdateRiskWarnings() {
+ for (const n of document.querySelectorAll(".limit-risk")) {
+   const prefix = n.id === "tr-copy-risk"
+     ? L("Antes de activar o guardar Copy Trading o espejos: ", "Before enabling or saving Copy Trading or mirrors: ")
+     : n.id === "tr-profile-risk"
+     ? L("Tus seguidores también copian las entradas límite. ", "Your followers also copy limit entries. ")
+     : n.id === "import-copy-risk"
+     ? L("Esta configuración activa Copy Trading o espejos. Antes de importarla: ", "This configuration enables Copy Trading or mirrors. Before importing it: ")
+     : "";
+   const text = prefix + trLimitRiskText();
+   if (n.textContent !== text) n.textContent = text;
+ }
+}
+
 function trProfiles(c) {
  const all = c.trading_profiles || {};
  const key = trDraft.pkey ?? (Object.keys(all)[0] || c.agent_id || "");
@@ -1196,7 +1228,8 @@ function trProfiles(c) {
  return trPanel(L("Perfiles de trading","Trading profiles"),
   L("Valores por defecto de cada trader o estrategia. Lo que indiques en una orden tiene prioridad, el perfil del trader pesa más que el de la estrategia y los topes de cada cuenta siempre se respetan.",
     "Defaults for each trader or strategy. Anything set on an order wins, the trader's profile beats the strategy's, and each account's caps always apply."),
-  picks, keyL, f.box, el("div", {class:"tr-actions"}, [
+  picks, keyL, f.box,
+  trLimitRisk("tr-profile-risk", L("Tus seguidores también copian las entradas límite. ", "Your followers also copy limit entries. ")), el("div", {class:"tr-actions"}, [
    trButton("tr-psave", L("Guardar perfil","Save profile"), async () => {
      const k = keyC.value.trim(); trDraft.pkey = k;
      await save({...all, [k]:trStyleOut(f.read())}); await trSaved(L("Perfil guardado.","Profile saved."));
@@ -1271,29 +1304,60 @@ function trBuilder(c) {
  }[act];
  const main = trForm("tr-o", defs, d, "—");
  const style = trForm("tr-o", trStyleDefs("type"), d, L("Según perfil","From profile"));
- const exp = trForm("tr-o", [["ttl",L("Válida durante (minutos)","Valid for (minutes)"),"int",L("sin vencimiento","no expiry")]], d, "");
+ if (act === "open" && (d.ttl == null || d.ttl === "")) d.ttl = "30";
+ const exp = trForm("tr-o", [["ttl",act === "open" ? L("Válida durante (minutos, obligatorio)","Valid for (minutes, required)") : L("Válida durante (minutos)","Valid for (minutes)"),"int",
+   act === "open" ? "30" : L("sin vencimiento","no expiry")]], d, "");
+ const expiryHint = act === "open" ? el("p", {id:"tr-expiry-hint", class:"hint", text:L(
+   "Toda entrada nueva vence. Por defecto tiene 30 minutos; si el puente no la envía antes, no se abrirá. Una orden límite GTC ya enviada al exchange sigue pendiente hasta ejecutarse o cancelarse.",
+   "Every new entry expires. The default is 30 minutes; if the bridge has not sent it by then, it will not open. A GTC limit order already sent to the exchange remains pending until filled or cancelled.")}) : el("span");
+ const risk = trLimitRisk("tr-order-risk");
+ const profileFor = k => { const all = c.trading_profiles || {}, name = who.ctl[k].value.trim(); return Object.prototype.hasOwnProperty.call(all, name) ? all[name] : {}; };
+ const updateRisk = () => {
+   let limit = act === "modify_entry";
+   if (act === "open") {
+     let type = style.ctl.type.value || profileFor("trader").entry_type || profileFor("strategy").entry_type || "";
+     if (!type) type = main.ctl.price.value.trim() ? "LIMIT" : "MARKET";
+     limit = type === "LIMIT";
+   }
+   trShow(risk, limit);
+ };
  const forms = [head, who, main, exp].concat(act === "open" ? [style] : []);
  function keep() { for (const f of forms) for (const [k,n] of Object.entries(f.ctl)) d[k] = n.value; }
+ const stale = () => {
+   updateRisk();
+   if (out.childNodes && out.childNodes.length) out.replaceChildren();
+ };
+ for (const f of [who, main, exp].concat(act === "open" ? [style] : [])) {
+   f.box.addEventListener("input", stale);
+   f.box.addEventListener("change", stale);
+ }
+ head.ctl.venue.addEventListener("change", stale);
+ updateRisk();
  const out = el("div", {id:"tr-out"});
  const go = trButton("tr-build", L("Generar registro","Build record"), async () => {
    keep(); out.replaceChildren();
    const {ttl, venue, action, ...rest} = {...head.read(), ...main.read(), ...exp.read(), ...(act === "open" ? style.read() : {})};
    const o = trStyleOut({action:act, ...rest});
+   if (act === "open") {
+     const minutes = ttl === undefined ? 30 : ttl;
+     if (!Number.isInteger(minutes) || minutes <= 0) throw new Error(L("La validez debe ser un número entero de minutos mayor que cero.","Validity must be a whole number of minutes greater than zero."));
+     o.expires_at = Math.floor(Date.now()/1000) + minutes*60;
+   } else if (ttl) o.expires_at = Math.floor(Date.now()/1000) + ttl*60;
    if (o.take_profits) o.take_profits = trList(o.take_profits).map(x => { const [price,pct] = x.split(":"); return pct ? {price,pct} : {price}; });
    if (o.activation_price && o.trailing) o.trailing.activation_price = o.activation_price;
    delete o.activation_price;
-   if (ttl) o.expires_at = Math.floor(Date.now()/1000) + ttl*60;
    const r = await api("/api/trades/compose", {order:o, adapter:venue, ...who.read()});
    out.append(el("pre", {class:"mono", id:"tr-record", text:r.record}),
      el("p", {class:"hint", text:r.length+"/"+r.max_length+L(" caracteres. Pega este texto como record en hifas, con objective=crear y un request_id nuevo."," characters. Paste this as the record on hifas, with objective=crear and a fresh request_id.")}));
    if (r.from_profile.length) out.append(el("p", {class:"account-line", text:L("Tomado del perfil: ","From profile: ")+r.from_profile.join(", ")}));
+   if (r.event.action === "open" && r.event.type === "LIMIT") out.append(trLimitRisk("tr-record-risk"));
    for (const w of r.warnings) out.append(el("p", {class:"account-warning", text:L("No admitido en este exchange: ","Not supported on this exchange: ")+w}));
  }, "primary");
  return trPanel(L("Generador de órdenes","Order builder"),
   L("Crea el texto compacto para publicar en hifas. Aquí no se envía ninguna orden al exchange.","Creates the compact text to publish on hifas. No order is sent to the exchange from here."),
   head.box, ...(act === "open" ? [who.box] : []), main.box,
   ...(act === "open" ? [el("details", {open:true}, [el("summary", {text:L("Ajustes solo para esta orden","Overrides for this order")}), style.box])] : []),
-  exp.box, go, out);
+  risk, exp.box, expiryHint, go, out);
 }
 
 function trTable() {
@@ -1327,7 +1391,22 @@ function trRender() {
    trPanel(L("Operaciones","Trades"), L("El puente revisa las ejecuciones en cada ciclo de vigilancia. Deja la vigilancia activa y usa un intervalo corto (10 s).","The bridge checks fills on every watch cycle. Keep watching on with a short interval (10 s)."), el("div", {id:"tr-list"})),
    trProfiles(c), trGuards(c), trBuilder(c), el("div", {id:"tr-caps"}, [trTable()]));
  trRenderList();
+ trUpdateRiskWarnings();
 }
+
+function trImportUsesCopy() {
+ try {
+   const c = JSON.parse($("import-json").value || "null");
+   if (!c || typeof c !== "object") return false;
+   if (c.copy_trading) return true;
+   return Object.values(c.subaccounts || {}).some(s => s && s.mirror_strategies && Object.keys(s.mirror_strategies).length > 0);
+ } catch (_) { return false; }
+}
+function trSyncImportRisk() {
+ const n = $("import-copy-risk");
+ if (n) { trShow(n, trImportUsesCopy()); trUpdateRiskWarnings(); }
+}
+
 
 const trStatic = {"sub-title":["Subcuentas, roles y Copy Trading","Subaccounts, roles & Copy Trading"],
  "sub-desc":["Asigna roles por subcuenta, configura límites de frecuencia o activa el modo seguidor sin custodia.","Assign per-subaccount roles, set rate limits, or enable non-custodial follower mode."],
@@ -1341,6 +1420,7 @@ const trStatic = {"sub-title":["Subcuentas, roles y Copy Trading","Subaccounts, 
 function syncTradingUI() {
  if (!state || !state.config) return;
  const c = state.config;
+ trUpdateRiskWarnings();
  const sig = JSON.stringify([lang, c.agent_id, c.copy_trading, c.subaccounts, c.owner_agent_id, c.trading_profiles, c.rate_limit_scope]);
  if (tab === "trading" && Date.now() - trLast > 10000) trLoad();
  if (sig === trSig) return;
@@ -1355,7 +1435,10 @@ function syncTradingUI() {
  $("subaccounts-json").value = JSON.stringify(c.subaccounts || {}, null, 2);
  $("copy-trading-json").value = c.copy_trading ? JSON.stringify(c.copy_trading, null, 2) : "";
  trRender();
+ trSyncImportRisk();
 }
+$("import-json").addEventListener("input", trSyncImportRisk);
+$("import-json").addEventListener("change", trSyncImportRisk);
 const trOn = (id, fn) => $(id).addEventListener("click", () => perform(fn));
 trOn("save-subaccounts", async () => {
  const subs = JSON.parse($("subaccounts-json").value.trim() || "{}");

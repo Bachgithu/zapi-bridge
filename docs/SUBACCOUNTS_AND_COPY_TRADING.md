@@ -31,3 +31,13 @@ For managing your own multiple exchange subaccounts or a multi-trader desk:
 ## Protected Trades
 
 On both models the stop loss is placed on the exchange and is required by default. Partial take profits, breakeven, trailing stops, trading profiles and the `zt1` event format are described in [MANAGED_TRADES.md](MANAGED_TRADES.md).
+
+## Known risk: limit entries can be without a stop loss
+
+Limit entries are allowed in copy trading, mirroring and direct trading. When a limit entry fills (fully or partially), the position can be **without a stop loss for up to one watch cycle** until ZAPI Bridge detects the fill and places the stop loss on the exchange. The cycle is set by `watch_interval`: **30 seconds by default, 10 seconds minimum**. **Market entries get their stop loss immediately** after they fill. The price can move during this gap and the eventual loss can exceed the planned risk.
+
+The bridge waits `watch_interval` after finishing each cycle, so processing time and exchange latency add to the gap. If the bridge is stopped, paused by the kill switch, or the exchange is unreachable, the gap can be longer. Keep the bridge watching and set a short interval. Each follower's bridge uses its own interval. Followers who do not accept this risk can allow only market entries with `"allowed_entry_types": ["MARKET"]`.
+
+**Riesgo conocido:** las entradas límite están permitidas. Si una entrada límite se ejecuta, la posición puede quedar **sin stop loss durante hasta un ciclo de vigilancia** (`watch_interval`: 30 s por defecto, mínimo 10 s) hasta que el puente coloque el SL. Las entradas de mercado reciben el SL de inmediato. El tiempo puede aumentar por el procesamiento, la latencia del exchange o si el puente está detenido. Cada seguidor puede permitir solo entradas de mercado con `"allowed_entry_types": ["MARKET"]`.
+
+Every new entry has an expiry, `expires_at`, which defaults to 30 minutes. See [MANAGED_TRADES.md](MANAGED_TRADES.md#entry-expiry).

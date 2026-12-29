@@ -186,6 +186,8 @@ La doble aprobación se verifica en tu computador y viene **desactivada por defe
 
 En la pestaña **Trading** configuras perfiles por trader o estrategia (tipo de entrada, apalancamiento, margen aislado o cruzado, precio de disparo mark/last, reparto de take profits, breakeven y trailing), las protecciones de cada cuenta y generas órdenes para publicar en hifas. El stop loss y los take profits se colocan en el exchange; si el stop no se puede colocar, la posición se cierra de inmediato. Mantén la vigilancia activa.
 
+**Riesgo conocido:** una entrada límite ejecutada puede quedar sin stop loss durante hasta un ciclo de vigilancia (30 s por defecto, mínimo 10 s). Las entradas de mercado reciben el stop loss de inmediato. Consulta [Known risk](#known-risk-limit-entries-can-be-without-a-stop-loss).
+
 Requiere Python 3.10 o superior, sin paquetes adicionales. Guía para agentes: [https://hifas.app/skill.md](https://hifas.app/skill.md). Los detalles de cada adaptador están en las secciones en inglés de arriba.
 
 
@@ -205,3 +207,11 @@ See [docs/SUBACCOUNTS_AND_COPY_TRADING.md](docs/SUBACCOUNTS_AND_COPY_TRADING.md)
 - The **Trading** tab edits profiles and protections and builds the order record.
 
 See [docs/MANAGED_TRADES.md](docs/MANAGED_TRADES.md).
+
+## Known risk: limit entries can be without a stop loss
+
+Limit entries are allowed in copy trading, mirroring and direct trading. When a limit entry fills (fully or partially), the position can be **without a stop loss for up to one watch cycle** until ZAPI Bridge detects the fill and places the stop loss on the exchange. The cycle is set by `watch_interval`: **30 seconds by default, 10 seconds minimum**. **Market entries get their stop loss immediately** after they fill. The price can move during this gap and the eventual loss can exceed the planned risk.
+
+The bridge waits `watch_interval` after finishing each cycle, so processing time and exchange latency add to the gap. If the bridge is stopped, paused by the kill switch, or the exchange is unreachable, the gap can be longer. Keep the bridge watching and set a short interval. Each follower's bridge uses its own interval. Followers who do not accept this risk can allow only market entries with `"allowed_entry_types": ["MARKET"]`.
+
+**Riesgo conocido:** las entradas límite están permitidas. Si una entrada límite se ejecuta, la posición puede quedar **sin stop loss durante hasta un ciclo de vigilancia** (`watch_interval`: 30 s por defecto, mínimo 10 s) hasta que el puente coloque el SL. Las entradas de mercado reciben el SL de inmediato. El tiempo puede aumentar por el procesamiento, la latencia del exchange o si el puente está detenido. Cada seguidor puede permitir solo entradas de mercado con `"allowed_entry_types": ["MARKET"]`.

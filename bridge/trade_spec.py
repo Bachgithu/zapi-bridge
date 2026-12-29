@@ -14,6 +14,7 @@ from .security import deny
 
 PREFIX = "zt1;"
 MAX_RECORD = 200
+DEFAULT_ENTRY_TTL = 30 * 60
 MAX_TPS = 5
 SYMBOL_RE = re.compile(r"[A-Z0-9][A-Z0-9_/]{1,29}")
 REF_RE = re.compile(r"[a-z][a-z0-9_]{0,39}")
@@ -241,6 +242,8 @@ def normalize(obj):
     ev = {"action": action}
     for k, v in raw.items():
         if v is None:
+            if k == "expires_at" and action == "open":
+                bad("expires_at es obligatorio en las entradas nuevas y no puede ser nulo; omítelo para usar 30 minutos.")
             continue
         if k == "post_only" and raw.get("time_in_force") == "GTX" and v is False:
             bad("post_only contradice GTX.")
@@ -266,6 +269,10 @@ def normalize(obj):
     if action in ("modify_entry", "modify_tp") and any("pct" not in t for t in ev.get("take_profits", [])):
         fill_split(ev["take_profits"], None)
     return ev
+
+
+def default_expiry(now):
+    return int(now) + DEFAULT_ENTRY_TTL
 
 
 def is_managed_record(raw):

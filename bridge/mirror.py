@@ -154,8 +154,9 @@ def execute_mirror_fanout(cfg, ledger, adapters, master_service, master_state, m
         try:
             if master_ob.get("objective", "crear") != "crear":
                 deny("blocked_integrity", "Los eventos maestros deben publicarse con objective=crear.")
+            R.remember_expiry(ledger, master_service, master_req, ev, clock(), master_state)
             eng = R.mirror_engine(cfg, ledger, adapters, master_service, sub_id, clock, master_state, ev)
-            out = R.run_event(eng, cfg, master_service, master_req, ev, R.initiator(master_state))
+            out = R.run_event(eng, cfg, master_service, master_req, ev, R.initiator(master_state), state=master_state)
         except R.Blocked as e:
             out = R.block(e)
         except Exception as e:  # one failing subaccount never stops the others
