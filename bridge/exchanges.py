@@ -1,4 +1,4 @@
-"""Utilidades compartidas por los adaptadores de exchanges de v0.4.0 (solo biblioteca estándar)."""
+"""Utilidades compartidas por los adaptadores de exchanges de v0.5.0 (solo biblioteca estándar)."""
 import base64
 import binascii
 import hashlib
@@ -17,7 +17,7 @@ from .rest import parse_url, strict_json
 from .security import Blocked, deny
 from .transport import NoRedirect
 
-USER_AGENT = "zapi-bridge/0.4.0"
+USER_AGENT = "zapi-bridge/0.5.0"
 DECIMAL_RE = re.compile(r"(?:0|[1-9][0-9]{0,17})(?:\.[0-9]{1,18})?")
 BALANCE_RE = re.compile(r"-?[0-9]{1,30}(?:\.[0-9]{1,30})?")
 

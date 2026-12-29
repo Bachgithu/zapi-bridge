@@ -14,7 +14,9 @@ SECRET = re.compile(
 
 def files():
     selected = [ROOT / name for name in TOP]
-    for folder in ("bridge", "tests"):
+    for folder in ("bridge", "tests", "docs"):
+        if (ROOT / folder).is_symlink():
+            continue
         for path in sorted((ROOT / folder).rglob("*")):
             rel = path.relative_to(ROOT)
             if not path.is_file() or path.is_symlink():
@@ -22,7 +24,12 @@ def files():
             if any(part.startswith(".") or part == "__pycache__" or part.startswith("runtime")
                    for part in rel.parts):
                 continue
-            if path.suffix in (".py", ".js", ".css", ".html") or (
+            if any((ROOT / parent).is_symlink() for parent in rel.parents):
+                continue
+            if folder == "docs":
+                if path.suffix == ".md":
+                    selected.append(path)
+            elif path.suffix in (".py", ".js", ".css", ".html") or (
                     path.suffix == ".json" and rel.parts[:2] == ("tests", "fixtures")):
                 selected.append(path)
     return sorted(selected)

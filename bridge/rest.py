@@ -365,7 +365,7 @@ class RestTransport:
         conn = PinnedConnection(p.hostname, port, addresses[0], secure)
         try:
             data = None if body is None else dumps(body).encode("utf-8")
-            h = {"Accept": "application/json", "User-Agent": "zapi-bridge/0.4.0", **(headers or {})}
+            h = {"Accept": "application/json", "User-Agent": "zapi-bridge/0.5.0", **(headers or {})}
             if data is not None:
                 h["Content-Type"] = "application/json"
             conn.request(method, path, body=data, headers=h)

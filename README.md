@@ -164,7 +164,7 @@ KRAKEN_FUTURES_BASE_URL="https://demo-futures.kraken.com"
 python3 -m unittest discover -s tests -v
 ```
 
-To build a distribution archive: `python3 package_release.py`.
+To build a distribution archive, including the `docs/` guides: `python3 package_release.py`.
 
 ## Español
 
@@ -198,6 +198,10 @@ ZAPI Bridge supports:
 - **Per-Subaccount Roles & Scopes:** Unlimited org agents with per-subaccount `reader` / `trader` roles, market/symbol/notional/leverage scopes, configurable N-of-M approval rules, fail-closed `credential_prefix` `.env` isolation, and per-subaccount rate limits.
 
 See [docs/SUBACCOUNTS_AND_COPY_TRADING.md](docs/SUBACCOUNTS_AND_COPY_TRADING.md) for the full generic setup guide.
+
+The exported hifas ACL sets `key_market` for each trading service and includes each trader's restrictions. If hifas enforces a notional cap on a trader, it rejects that trader's percentage-sized (`risk_pct`, `equity_pct`) entries: the trader must give `quantity` and `price` (or `entry_price`). If it enforces a leverage cap, futures entries must state `leverage`. See [Exporting trader permissions to hifas](docs/SUBACCOUNTS_AND_COPY_TRADING.md#exporting-trader-permissions-to-hifas).
+
+**Español:** con un tope de importe en hifas, hifas rechaza las órdenes del trader dimensionadas por porcentaje (`risk_pct`, `equity_pct`); el trader debe indicar cantidad y precio. Con un tope de apalancamiento, las entradas de futuros deben indicar el apalancamiento.
 
 ## Exchange-side SL/TP and Trading Profiles
 

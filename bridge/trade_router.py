@@ -135,8 +135,23 @@ def _trader_caps(cfg, sub, target, state):
     if not ag or ag.get("role") != "trader":
         raise PolicyBlocked("blocked_agent_not_in_subaccount", f"El agente {who} no es trader autorizado.",
                             "agent_not_in_subaccount")
-    return {"trader": lambda order: check_trader_scope(ag, service_market(cfg, target), order, target),
+    from .subaccounts import check_trader_event, has_trader_event_limits
+    caps = {"trader": lambda order: check_trader_scope(ag, service_market(cfg, target), order, target),
             "trader_leverage": ag.get("max_leverage")}
+    if has_trader_event_limits(ag):
+        def event_check(ev, sizing):
+            check_trader_event(ag, ev, target)
+            if ev.get("action") == "open" and ag.get("max_risk_pct") is not None and sizing.get("mode"):
+                # A mirror strategy can override the percentage carried by the master event.
+                mode = sizing["mode"]
+                pct = sizing.get("pct")
+                actual = pct if pct is not None else ev.get(mode)
+                effective = {k: v for k, v in ev.items() if k not in ("risk_pct", "equity_pct", "quantity")}
+                if mode == "risk_pct":
+                    effective["risk_pct"] = actual
+                check_trader_event(ag, effective, target)
+        caps["trader_event"] = event_check
+    return caps
 
 
 def mirror_engine(cfg, ledger, adapters, strategy, sub_id, clock, state=None, ev=None):

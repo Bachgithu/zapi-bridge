@@ -23,10 +23,51 @@ For managing your own multiple exchange subaccounts or a multi-trader desk:
 - Set `owner_agent_id` (full permissions across all subaccounts).
 - Define `subaccounts` in `config.local.json`:
   - `credential_prefix` (e.g. `SUB_CLIENT_A`): reads `SUB_CLIENT_A_BINANCE_API_KEY` / `SUB_CLIENT_A_BINANCE_API_SECRET` from `.env`. **Fail-closed**: never falls back to global keys.
-  - `agents`: unlimited `ag_...` entries with `role: "reader"` (read-only) or `role: "trader"` scoped by `markets` (`spot`/`futures`), `allowed_symbols`, `allowed_sides`, `max_notional_usdt`, `max_leverage`.
+  - `agents`: unlimited `ag_...` entries with `role: "reader"` (read-only) or `role: "trader"` scoped by `markets` (`spot`/`futures`), `allowed_symbols`, `allowed_sides`, `max_notional_usdt`, `max_leverage`, `allowed_actions`, `max_risk_pct`, `require_stop_loss`.
   - `approval_rule`: configurable `min_approvals` (1, 2, 3-of-5, etc.), `require_owner`, `owner_bypass`.
   - `mirror_strategies`: optional local fan-out with `risk_pct` / `equity_pct` and per-subaccount rate limits (`rate_limit_scope: "per_subaccount"`).
 - Export the matching hifas ACL payload from the panel (`GET /api/hifas-acl-export`) and apply it via `PUT /v1/organizations/:org/hel-tools/:tool/acl`.
+
+## Exporting trader permissions to hifas
+
+`GET /api/hifas-acl-export` creates one entry per service and agent. The founder applies the JSON with `PUT /v1/organizations/:org/hel-tools/:tool/acl`. Export and apply it again after changing permissions; upgrading the bridge does not change an ACL already stored in hifas.
+
+Every trader entry on a trading service includes `key_market`: `"spot"` or `"futures"`, taken from that service's adapter (Binance or Kraken). A mirror strategy key takes the market of its target accounts; if those targets use different markets, `key_market` is omitted for that shared key. Bridge events in `zt1` format do not carry a market, so hifas uses `key_market`. Reader entries remain read-only.
+
+The export also includes the restrictions configured on each trader:
+
+| Trader field | hifas format |
+|---|---|
+| `markets` | List of `"spot"` and/or `"futures"` |
+| `allowed_symbols` | Uppercase symbols, up to 50; omitted or empty means no additional symbol limit |
+| `allowed_sides` | List of `"BUY"` and/or `"SELL"` |
+| `max_notional_usdt` | Positive number |
+| `max_leverage` | Integer from 1 to 125 |
+| `allowed_actions` | List containing any of `"open"`, `"close"`, `"cancel_entry"`, `"modify_entry"`, `"move_stop"`, `"modify_tp"`, `"set_trailing"` |
+| `max_risk_pct` | Positive number up to 100; the trader must size entries with `risk_pct` only |
+| `require_stop_loss` | Boolean; every entry must include `stop_loss` when true |
+
+Example:
+
+```json
+{"role": "trader", "markets": ["futures"], "allowed_symbols": ["BTCUSDT"], "allowed_sides": ["BUY"],
+ "allowed_actions": ["open", "close", "move_stop"], "max_notional_usdt": 1500, "max_leverage": 3,
+ "require_stop_loss": true}
+```
+
+Limits set for a whole subaccount, mirror strategy or copy strategy continue to apply locally in the bridge. Only limits set on the trader are exported as that trader's hifas scopes. Because exported trader entries include `key_market`, hifas requires those traders to publish valid trade events. The founder of the hifas organization is not restricted by trader scopes.
+
+### Limits of hifas server-side checks
+
+hifas does not see live prices or account balances.
+
+- **Notional cap (`max_notional_usdt`):** hifas rejects percentage-sized trader entries (`risk_pct` and `equity_pct`) because it cannot calculate their size. The trader must give `quantity` together with `price` (or `entry_price`), for example `{"action":"open","symbol":"BTCUSDT","side":"BUY","type":"LIMIT","quantity":"0.01","price":"100000","stop_loss":"98000","leverage":3}`.
+- **Leverage cap (`max_leverage`):** futures entries must state `leverage` in the published event. A leverage saved only in a local trading profile is not visible to hifas; use the Order builder to write profile values into the event.
+- **Risk cap (`max_risk_pct`):** use this instead of a notional cap if the trader should send `risk_pct` entries. hifas rejects a trader configuration that combines `max_risk_pct` and `max_notional_usdt`, and the bridge rejects that combination too.
+
+These restrictions affect traders with exported scopes. The organization founder can still publish percentage-sized master orders, and each follower's own bridge continues to apply its local limits.
+
+**Español:** si un trader tiene un tope de importe (`max_notional_usdt`) en hifas, hifas rechaza sus órdenes dimensionadas por porcentaje (`risk_pct` o `equity_pct`); debe indicar `quantity` y `price` (o `entry_price`). Si tiene un tope de apalancamiento (`max_leverage`), sus entradas de futuros deben indicar `leverage`.
 
 ## Protected Trades
 

@@ -26,7 +26,9 @@ APPROVAL_RULE_KEYS = {"min_approvals", "require_owner", "owner_bypass"}
 AGENT_RULE_KEYS = {
     "role", "markets", "allowed_symbols", "allowed_sides",
     "max_notional_usdt", "max_leverage",
+    "allowed_actions", "max_risk_pct", "require_stop_loss",
 }
+TRADE_ACTIONS = ("open", "close", "cancel_entry", "modify_entry", "move_stop", "modify_tp", "set_trailing")
 MIRROR_STRATEGY_KEYS = {
     "enabled", "target_service", "sizing_mode", "risk_pct", "equity_pct",
     "max_notional_usdt", "max_leverage", "allowed_symbols", "max_risk_pct", "allowed_sides",
@@ -175,6 +177,19 @@ def validate_subaccounts(cfg):
                     lev = ag["max_leverage"]
                     if type(lev) is not int or not 1 <= lev <= 125:
                         deny("blocked_risk", f"{ag_id}.max_leverage debe ser un entero entre 1 y 125.")
+                if ag.get("allowed_actions") is not None:
+                    actions = ag["allowed_actions"]
+                    if (not isinstance(actions, list) or not actions
+                            or any(not isinstance(x, str) or x not in TRADE_ACTIONS for x in actions)
+                            or len(set(actions)) != len(actions)):
+                        deny("blocked_risk", f"allowed_actions no válido para {ag_id}; usa " + ", ".join(TRADE_ACTIONS) + ".")
+                if ag.get("max_risk_pct") is not None:
+                    _check_positive_num(ag["max_risk_pct"], f"{ag_id}.max_risk_pct", maximum=100.0)
+                    if ag.get("max_notional_usdt") is not None:
+                        deny("blocked_risk", f"{ag_id}: max_risk_pct y max_notional_usdt no se pueden combinar; "
+                             "hifas no puede calcular el importe de una orden por porcentaje.")
+                if ag.get("require_stop_loss") is not None and type(ag["require_stop_loss"]) is not bool:
+                    deny("blocked_risk", f"{ag_id}.require_stop_loss debe ser verdadero o falso.")
 
         mirrors = sub.get("mirror_strategies", {})
         if not isinstance(mirrors, dict) or len(mirrors) > 20:
@@ -406,6 +421,167 @@ def check_subaccount_policy(cfg, service, approval_info, order=None):
     return True
 
 
+def check_trader_event(trader_cfg, event, service):
+    """Second barrier for per-trader action, risk and stop-loss restrictions."""
+    from .policy import PolicyBlocked
+
+    def block(code, message):
+        raise PolicyBlocked("blocked_" + code, f"{code}: {message} ({service}).", code)
+
+    if not isinstance(event, dict):
+        block("trader_scope", "No se puede verificar la orden del trader")
+    action = event.get("action")
+    if action is None:
+        action = "close" if event.get("close_pct") is not None else "open"
+    allowed = trader_cfg.get("allowed_actions")
+    if allowed is not None and action not in allowed:
+        block("action_not_allowed", f"El trader no tiene permiso para {action}")
+    if action != "open":
+        if action == "modify_entry" and trader_cfg.get("require_stop_loss") and "stop_loss" in event and event["stop_loss"] is None:
+            block("stop_loss_required", "El trader no puede quitar el stop loss")
+        return
+    if trader_cfg.get("require_stop_loss") and event.get("stop_loss") is None:
+        block("stop_loss_required", "La entrada del trader requiere stop_loss")
+    limit = trader_cfg.get("max_risk_pct")
+    if limit is not None:
+        risk = event.get("risk_pct")
+        try:
+            value = float(risk)
+        except (TypeError, ValueError):
+            value = float("nan")
+        if isinstance(risk, bool) or not math.isfinite(value) or value <= 0 or value > float(limit):
+            block("trader_risk_cap", f"La entrada requiere risk_pct de hasta {limit}%")
+        if event.get("quantity") is not None or event.get("equity_pct") is not None:
+            block("trader_risk_cap", "Con max_risk_pct solo se permite dimensionar por risk_pct")
+
+
+def has_trader_event_limits(trader_cfg):
+    return (trader_cfg.get("allowed_actions") is not None
+            or trader_cfg.get("max_risk_pct") is not None
+            or bool(trader_cfg.get("require_stop_loss")))
+
+
+def check_classic_trader_event(cfg, service, approval_info, ob, record):
+    """Check the newer trader restrictions on classic (non-managed) writes."""
+    import json
+    _, sub = find_subaccount_for_service(cfg, service)
+    if sub is None:
+        return
+    owner = cfg.get("owner_agent_id")
+    proposed = approval_info.get("proposed_by")
+    approvals = approval_info.get("approvals") or []
+    initiator = proposed if valid_agent(proposed) else next(
+        (a for a in [*approvals, approval_info.get("confirmed_by")] if valid_agent(a)), None)
+    if not initiator or (owner and initiator == owner):
+        return
+    trader = (sub.get("agents") or {}).get(initiator) or {}
+    if trader.get("role") != "trader" or not has_trader_event_limits(trader):
+        return
+    objective = ob.get("objective")
+    if isinstance(record, str):
+        try:
+            record = json.loads(record)
+        except ValueError:
+            record = None
+    if objective in ("eliminar", "deshacer"):
+        event = {"action": "cancel_entry"}
+    else:
+        event = dict(record) if isinstance(record, dict) else record
+        if isinstance(event, dict) and objective == "actualizar":
+            event["action"] = "modify_entry"
+    check_trader_event(trader, event, service)
+
+
+def _export_market(cfg, service, seen=None):
+    """Market actually traded by a service; a mirror/copy stream takes the market of its targets."""
+    from .security import FIXED_ADAPTERS
+    seen = set() if seen is None else seen
+    if service in seen:
+        return None
+    seen = seen | {service}
+
+    targets = []
+    is_stream = False
+    for sub in (cfg.get("subaccounts") or {}).values():
+        if isinstance(sub, dict):
+            mirrors = sub.get("mirror_strategies") or {}
+            if service in mirrors:
+                is_stream = True
+                targets.append((mirrors[service] or {}).get("target_service"))
+    ct = cfg.get("copy_trading") or {}
+    strategies = ct.get("strategies") if isinstance(ct, dict) else None
+    if isinstance(strategies, dict) and service in strategies:
+        is_stream = True
+        targets.append((strategies[service] or {}).get("target_service"))
+    if is_stream:
+        markets = {_export_market(cfg, t, seen) if isinstance(t, str) else None for t in targets}
+        return next(iter(markets)) if len(markets) == 1 else None
+
+    kind = adapter_kind(cfg, service)
+    if kind is None:
+        kind = FIXED_ADAPTERS.get(service)
+    if kind in SPOT_ADAPTERS:
+        return "spot"
+    if kind in FUTURES_ADAPTERS:
+        return "futures"
+    return None
+
+
+def _export_scopes(cfg, service, agent_id, ag):
+    """Normalize one trader's restrictions to the exact format hifas accepts."""
+    out = {}
+    market = _export_market(cfg, service)
+
+    def invalid(field):
+        deny("blocked_risk", f"{field} no válido para {agent_id} en {service}; no se puede exportar la ACL.")
+
+    lists = {
+        "markets": (MARKETS, str.lower, 2),
+        "allowed_symbols": (None, str.upper, 50),
+        "allowed_sides": (SIDES, str.upper, 2),
+        "allowed_actions": (TRADE_ACTIONS, lambda x: x, len(TRADE_ACTIONS)),
+    }
+    for field in ("markets", "key_market", "allowed_symbols", "allowed_sides", "allowed_actions",
+                  "max_notional_usdt", "max_leverage", "max_risk_pct", "require_stop_loss"):
+        if field == "key_market":
+            if market is not None:
+                out[field] = market
+            continue
+        value = ag.get(field)
+        if value is None:
+            continue
+        if field in lists:
+            allowed, fold, maximum = lists[field]
+            if not isinstance(value, list) or len(value) > maximum or any(not isinstance(x, str) for x in value):
+                invalid(field)
+            values = [fold(x) for x in value]
+            if len(set(values)) != len(values):
+                invalid(field)
+            if allowed is not None:
+                if any(x not in allowed for x in values) or not values:
+                    invalid(field)
+            elif any(not SYMBOL_RE.fullmatch(x) for x in values):
+                invalid(field)
+            if values:  # an empty symbol list means unrestricted in hifas
+                out[field] = values
+        elif field == "require_stop_loss":
+            if type(value) is not bool:
+                invalid(field)
+            if value:
+                out[field] = True
+        elif field == "max_leverage":
+            if type(value) is not int or not 1 <= value <= 125:
+                invalid(field)
+            out[field] = value
+        else:
+            _check_positive_num(value, f"{agent_id}.{field}", maximum=100.0 if field == "max_risk_pct" else None)
+            out[field] = value
+    if "max_risk_pct" in out and "max_notional_usdt" in out:
+        deny("blocked_risk", f"{agent_id}: max_risk_pct y max_notional_usdt no se pueden combinar; "
+             "hifas no puede calcular el importe de una orden por porcentaje.")
+    return out
+
+
 def export_hifas_acl(cfg):
     """Genera el payload JSON para PUT /v1/organizations/:org/hel-tools/:tool/acl."""
     subs = cfg.get("subaccounts") or {}
@@ -416,11 +592,7 @@ def export_hifas_acl(cfg):
         for svc in services:
             for ag_id, ag in agents.items():
                 role = ag.get("role", "reader")
-                scopes = {}
-                if role == "trader":
-                    for k in ("markets", "allowed_symbols", "allowed_sides", "max_notional_usdt", "max_leverage"):
-                        if k in ag and ag[k] is not None:
-                            scopes[k] = ag[k]
+                scopes = _export_scopes(cfg, svc, ag_id, ag) if role == "trader" else {}
                 entries.append({
                     "key_prefix": svc,
                     "agent_id": ag_id,

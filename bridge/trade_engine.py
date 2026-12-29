@@ -365,6 +365,9 @@ class TradeEngine:
     def execute(self, req, ev, profile=None, trader=None):
         self.req, self.notes = req, []
         self.v.notes = []
+        if self.caps.get("trader_event"):
+            checked = T.apply_profile(ev, profile) if ev["action"] == "open" else ev
+            self.caps["trader_event"](checked, self.sizing)
         if ev["action"] == "open":
             expiry = entry_expiry(self.store, self.strategy, req, ev, self.clock(), getattr(self, "source_state", None))
             ev = {**ev, "expires_at": expiry}

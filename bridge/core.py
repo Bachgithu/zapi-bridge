@@ -100,6 +100,10 @@ class Bridge:
                         parsed_order = None
                 try:
                     check_policy(self.cfg, service, state, order=parsed_order)
+                    if not managed:
+                        from .policy import approval_data
+                        from .subaccounts import check_classic_trader_event
+                        check_classic_trader_event(self.cfg, service, approval_data(state), ob, record)
                 except PolicyBlocked:
                     self.ledger.record_policy_block(service, revision, request_id)
                     raise
